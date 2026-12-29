@@ -246,7 +246,8 @@ const QUIZ_IMPORT_SCHEMA_OBJECT = {
         },
         correctAnswer: {
           type: 'string',
-          description: 'open_text: accepted answer; closest_to: numeric target as string',
+          description:
+            'open_text: accepted answer; closest_to & confident_range: exact numeric target as string',
         },
         questionType: {
           type: 'string',
@@ -256,6 +257,8 @@ const QUIZ_IMPORT_SCHEMA_OBJECT = {
             'true_false',
             'open_text',
             'closest_to',
+            'confident_range',
+            'pointless',
             'fill_blank',
             'ordering',
             'geo',
@@ -265,7 +268,7 @@ const QUIZ_IMPORT_SCHEMA_OBJECT = {
             'standings_slide',
           ],
           description:
-            'poll: opinion vote, options like multiple_choice but no correct answer and no points (correctIndex ignored). title_slide: section intro, text is the title and explanation the body. standings_slide: shows the current leaderboard under the title in text. Slides have no answers or timer and stay up until the host advances; use options [] and correctIndex 0.',
+            'confident_range: players submit a min-max numeric range (narrowest accurate range scores most; optional unit, rangeMin, rangeMax hint). pointless: players name the most obscure valid answer from pointlessAnswers (score 0 = Pointless jackpot, 100 = most obvious). poll: opinion vote. title_slide / standings_slide: non-interactive slides.',
           default: 'multiple_choice',
         },
         baseScore: {
@@ -279,8 +282,25 @@ const QUIZ_IMPORT_SCHEMA_OBJECT = {
           type: 'string',
           description: 'Shown on the results screen after reveal; title_slide: the body text',
         },
-        rangeMin: { type: 'number', description: 'closest_to slider minimum' },
-        rangeMax: { type: 'number', description: 'closest_to slider maximum' },
+        rangeMin: { type: 'number', description: 'closest_to minimum or confident_range hint min' },
+        rangeMax: { type: 'number', description: 'closest_to maximum or confident_range hint max' },
+        unit: {
+          type: 'string',
+          description: 'confident_range: optional unit label (e.g. "metres", "years", "films")',
+        },
+        pointlessAnswers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['answer', 'score'],
+            properties: {
+              answer: { type: 'string' },
+              score: { type: 'integer', minimum: 0, maximum: 100 },
+              aliases: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          description: 'pointless: accepted answers with 0–100 obscurity scores (0 = Pointless)',
+        },
         mediaUrl: {
           type: 'string',
           description: 'YouTube URL (supports ?t=SECONDS start offset)',

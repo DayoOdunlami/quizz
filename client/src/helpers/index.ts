@@ -8,8 +8,10 @@ import {
   ListChecks,
   type LucideIcon,
   MapPin,
+  MoveHorizontal,
   PenLine,
   Presentation,
+  Sparkles,
   Square,
   SquareDashed,
   Star,
@@ -19,7 +21,13 @@ import {
   Trophy,
   Vote,
 } from 'lucide-react';
-import type { GeoPoint, ImportPayload, ImportQuestion, QuestionType } from '@/types';
+import type {
+  GeoPoint,
+  ImportPayload,
+  ImportQuestion,
+  PointlessAnswerOption,
+  QuestionType,
+} from '@/types';
 export type QuestionWithKey = ImportQuestion & { _key: string };
 
 /**
@@ -156,6 +164,8 @@ export const QUESTION_TYPE_META: Record<QuestionType, { label: string; icon: Luc
   true_false: { label: 'True / False', icon: ToggleLeft },
   open_text: { label: 'Open Text', icon: PenLine },
   closest_to: { label: 'Closest Number', icon: Gauge },
+  confident_range: { label: 'Confident? Range', icon: MoveHorizontal },
+  pointless: { label: 'Pointless Obscurity', icon: Sparkles },
   fill_blank: { label: 'Fill the Blank', icon: SquareDashed },
   ordering: { label: 'Put in Order', icon: ArrowUpDown },
   geo: { label: 'Locate on Map', icon: MapPin },
@@ -259,6 +269,24 @@ export function validateQuizQuestions(questions: ImportQuestion[]): string | nul
       const err = validateClosestToQuestion(q, i);
       if (err) return err;
     }
+    if (type === 'confident_range') {
+      const target = Number(q.correctAnswer);
+      if (!hasText(q.correctAnswer) || !Number.isFinite(target)) {
+        return `Question ${i + 1} needs a numeric exact answer`;
+      }
+    }
+    if (type === 'pointless') {
+      const rows = q.pointlessAnswers ?? [];
+      if (rows.length < 2) {
+        return `Question ${i + 1} needs at least 2 valid Pointless answers`;
+      }
+      if (rows.some((r) => !r.answer.trim())) {
+        return `Question ${i + 1} has an empty Pointless answer`;
+      }
+      if (rows.some((r) => !Number.isFinite(r.score) || r.score < 0 || r.score > 100)) {
+        return `Question ${i + 1}: Pointless scores must be between 0 and 100`;
+      }
+    }
     if (type === 'fill_blank') {
       const marks = countBlanks(q.text);
       if (marks === 0) {
@@ -320,6 +348,8 @@ export function mapDbQuestionToImport(q: {
   explanation?: string | null;
   range_min?: number | null;
   range_max?: number | null;
+  unit?: string | null;
+  pointless_answers?: PointlessAnswerOption[] | null;
   question_type?: QuestionType;
   correct_answer?: string | null;
   media_url?: string | null;
@@ -340,6 +370,8 @@ export function mapDbQuestionToImport(q: {
     explanation: q.explanation ?? undefined,
     rangeMin: q.range_min ?? undefined,
     rangeMax: q.range_max ?? undefined,
+    unit: q.unit ?? undefined,
+    pointlessAnswers: q.pointless_answers ?? undefined,
     questionType: q.question_type ?? 'multiple_choice',
     correctAnswer: q.correct_answer ?? undefined,
     mediaUrl: q.media_url ?? undefined,

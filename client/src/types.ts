@@ -4,6 +4,8 @@ export type QuestionType =
   | 'open_text'
   | 'multi_select'
   | 'closest_to'
+  | 'confident_range'
+  | 'pointless'
   | 'fill_blank'
   | 'ordering'
   | 'geo'
@@ -14,6 +16,48 @@ export type QuestionType =
   | 'title_slide'
   /** Shows the current leaderboard under the title in `text`. No answers. */
   | 'standings_slide';
+
+/** Pointless-style valid answer with a 0–100 obscurity score (0 = Pointless). */
+export interface PointlessAnswerOption {
+  answer: string;
+  score: number;
+  aliases?: string[];
+}
+
+export type ConfidentBoost =
+  | { kind: 'double' }
+  | { kind: 'copy'; targetPlayerId: number }
+  | { kind: 'swap'; targetA: number; targetB: number };
+
+export interface ConfidentPlayerOutcome {
+  playerId: number;
+  username: string;
+  originalLow: number | null;
+  originalHigh: number | null;
+  effectiveLow: number | null;
+  effectiveHigh: number | null;
+  span: number | null;
+  boost?: ConfidentBoost;
+  boostNote?: string;
+  isCorrect: boolean;
+  isBullseye: boolean;
+  isNarrowest: boolean;
+  antiCheeseZero: boolean;
+  score: number;
+  outcomeLabel: string;
+}
+
+export interface PointlessPlayerOutcome {
+  matchedAnswer: string | null;
+  pointlessScore: number;
+  isPointless: boolean;
+}
+
+export interface RosterMember {
+  playerId: number;
+  username: string;
+  avatar?: string;
+}
 
 /** GeoGuessr-style correct location as real-world coordinates. */
 export interface GeoPoint {
@@ -68,6 +112,8 @@ export interface Question {
   explanation?: string;
   range_min?: number;
   range_max?: number;
+  unit?: string | null;
+  pointless_answers?: PointlessAnswerOption[] | null;
   question_type: QuestionType;
   correct_answer?: string;
   media_url?: string;
@@ -122,6 +168,10 @@ export interface LeaderboardEntry {
   /** matching: this player's submitted left-to-right links (right null if unlinked). */
   chosenPairs?: Array<{ left: string; right: string | null }> | null;
   distance?: number | null;
+  /** confident_range: resolved range + boost outcome after comparative scoring. */
+  confidentOutcome?: ConfidentPlayerOutcome;
+  /** pointless: matched answer + 0–100 obscurity score. */
+  pointlessOutcome?: PointlessPlayerOutcome;
   isCorrect: boolean;
   questionScore: number;
   avatar?: string;
@@ -146,6 +196,16 @@ export interface QuestionPayload {
   correctAnswer?: string;
   rangeMin?: number;
   rangeMax?: number;
+  /** confident_range: optional display unit (e.g. "years", "km", "%"). */
+  unit?: string;
+  /** confident_range: connected session players for Copy/Swap boost picking. */
+  roster?: RosterMember[];
+  /** confident_range: which one-time Confidence Boosts this player already spent. */
+  confidentBoostsUsed?: { copy: boolean; swap: boolean; double: boolean };
+  /** pointless: number of valid answers in the bank (never the answers themselves). */
+  pointlessAnswerCount?: number;
+  /** pointless: how many golden 0-point Pointless answers exist. */
+  pointlessZeroCount?: number;
   mediaUrl?: string;
   mediaType?: 'audio' | 'video';
   /** fill_blank: number of blanks the player must fill. */
@@ -188,6 +248,9 @@ export interface QuestionResults {
   explanation?: string;
   rangeMin?: number;
   rangeMax?: number;
+  unit?: string;
+  pointlessAnswers?: PointlessAnswerOption[];
+  pointlessRanking?: LeaderboardEntry[];
   closestRanking?: LeaderboardEntry[];
   leaderboard: LeaderboardEntry[];
   showLeaderboard?: boolean;
@@ -211,6 +274,8 @@ export type AnswerKey = Pick<
   | 'imageUrl'
   | 'rangeMin'
   | 'rangeMax'
+  | 'unit'
+  | 'pointlessAnswers'
   | 'explanation'
 >;
 
@@ -268,6 +333,8 @@ export interface ImportQuestion {
   explanation?: string;
   rangeMin?: number;
   rangeMax?: number;
+  unit?: string;
+  pointlessAnswers?: PointlessAnswerOption[];
   questionType?: QuestionType;
   correctAnswer?: string;
   mediaUrl?: string;

@@ -106,6 +106,9 @@ export function QuizPreviewModal({ title, questions, onClose }: Props) {
       correctAnswer: q.correctAnswer,
       rangeMin: q.rangeMin,
       rangeMax: q.rangeMax,
+      unit: q.unit,
+      pointlessAnswerCount: q.pointlessAnswers?.length,
+      pointlessZeroCount: q.pointlessAnswers?.filter((a) => a.score === 0).length,
       mediaUrl: q.mediaUrl,
       mediaType: q.mediaType,
       blankCount: q.blanks?.length ?? countBlanks(q.text),
@@ -168,6 +171,8 @@ export function QuizPreviewModal({ title, questions, onClose }: Props) {
     | 'options'
     | 'rangeMin'
     | 'rangeMax'
+    | 'unit'
+    | 'pointlessAnswers'
     | 'explanation'
   > = {
     questionType: type,
@@ -185,6 +190,10 @@ export function QuizPreviewModal({ title, questions, onClose }: Props) {
     imageUrl: q.imageUrl,
     rangeMin: q.rangeMin,
     rangeMax: q.rangeMax,
+    unit: q.unit,
+    pointlessAnswers: q.pointlessAnswers
+      ? [...q.pointlessAnswers].sort((a, b) => a.score - b.score)
+      : undefined,
     explanation: q.explanation,
   };
 
@@ -293,6 +302,8 @@ export function QuizPreviewModal({ title, questions, onClose }: Props) {
               reveal();
             }}
             onMatchingSubmit={() => reveal()}
+            onConfidentSubmit={() => reveal()}
+            onPointlessSubmit={() => reveal()}
           />
         ) : (
           <PageVCenter>
@@ -362,6 +373,8 @@ function QuestionScreenPreview({
   onOrderSubmit: (o: number[]) => void;
   onGeoSubmit: (lat: number, lng: number) => void;
   onMatchingSubmit: (links: Array<number | null>) => void;
+  onConfidentSubmit: () => void;
+  onPointlessSubmit: () => void;
 }) {
   return (
     <QuestionScreen

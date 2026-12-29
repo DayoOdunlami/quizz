@@ -177,6 +177,32 @@ export function QuestionDisplay({
               </p>
             </div>
           )}
+          {question.questionType === 'confident_range' && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-center">
+              <p className="text-sm font-semibold text-foreground">
+                Confident? Round — submit a <strong>From – To</strong> range
+                {question.unit ? ` (in ${question.unit})` : ''}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Narrowest accurate range wins big · Confidence Boosts active (2× Double, Copy, Swap)
+              </p>
+            </div>
+          )}
+          {question.questionType === 'pointless' && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-center">
+              <p className="text-sm font-semibold text-foreground">
+                Pointless Round — name the <strong>most obscure</strong> valid answer
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {question.pointlessAnswerCount
+                  ? `${question.pointlessAnswerCount} valid answers`
+                  : 'Lower score = bigger points'}
+                {question.pointlessZeroCount
+                  ? ` · ${question.pointlessZeroCount} Pointless (0-pt) jackpot${question.pointlessZeroCount === 1 ? '' : 's'} hidden!`
+                  : ''}
+              </p>
+            </div>
+          )}
           {question.questionType === 'open_text' && (
             <div className="rounded-xl border border-border bg-muted/50 px-4 py-3 text-center">
               <p className="text-sm text-muted-foreground">

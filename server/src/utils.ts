@@ -70,5 +70,6 @@ export function parseQuestionRow(q: DbQuestion) {
     geo: q.geo ? JSON.parse(q.geo) : null,
     matches: q.matches ? JSON.parse(q.matches) : null,
     tags: q.tags ? JSON.parse(q.tags) : null,
+    pointless_answers: q.pointless_answers ? JSON.parse(q.pointless_answers) : null,
   };
 }

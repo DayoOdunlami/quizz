@@ -36,6 +36,17 @@ export function normalizeQuestion(q: ImportQuestion): ImportQuestion {
     if (next.rangeMin === undefined) next = { ...next, rangeMin: 1 };
     if (next.rangeMax === undefined) next = { ...next, rangeMax: 100 };
   }
+  if (type === 'pointless') {
+    if (!next.pointlessAnswers || next.pointlessAnswers.length === 0) {
+      next = {
+        ...next,
+        pointlessAnswers: [
+          { answer: '', score: 0 },
+          { answer: '', score: 25 },
+        ],
+      };
+    }
+  }
   if (type === 'fill_blank') {
     const count = countBlanks(next.text);
     const blanks = next.blanks ?? [];
@@ -113,6 +124,21 @@ export function questionOps(q: ImportQuestion, onChange: ChangeFn) {
       onChange('correctIndices', undefined);
       if (q.rangeMin === undefined) onChange('rangeMin', 1);
       if (q.rangeMax === undefined) onChange('rangeMax', 100);
+    } else if (t === 'confident_range') {
+      onChange('options', []);
+      onChange('correctIndices', undefined);
+      if ((q.timeSec ?? 20) < 30) onChange('timeSec', 35);
+      if ((q.baseScore ?? 500) === 500) onChange('baseScore', 600);
+    } else if (t === 'pointless') {
+      onChange('options', []);
+      onChange('correctIndices', undefined);
+      if ((q.timeSec ?? 20) < 30) onChange('timeSec', 30);
+      if (!q.pointlessAnswers || q.pointlessAnswers.length === 0) {
+        onChange('pointlessAnswers', [
+          { answer: '', score: 0 },
+          { answer: '', score: 25 },
+        ]);
+      }
     } else if (t === 'multi_select') {
       if ((q.options ?? []).length < 2) onChange('options', ['', '', '', '']);
       onChange('correctIndices', [0]);
@@ -226,6 +252,27 @@ export function questionOps(q: ImportQuestion, onChange: ChangeFn) {
     onChange('blanks', next);
   }
 
+  // Pointless answer bank helpers ──────────────────────────────────────────────
+  function addPointlessRow() {
+    const rows = [...(q.pointlessAnswers ?? [])];
+    rows.push({ answer: '', score: 10 });
+    onChange('pointlessAnswers', rows);
+  }
+
+  function updatePointlessRow(
+    i: number,
+    patch: Partial<{ answer: string; score: number; aliases: string[] }>,
+  ) {
+    const rows = [...(q.pointlessAnswers ?? [])];
+    rows[i] = { ...rows[i], ...patch };
+    onChange('pointlessAnswers', rows);
+  }
+
+  function removePointlessRow(i: number) {
+    const rows = (q.pointlessAnswers ?? []).filter((_, idx) => idx !== i);
+    onChange('pointlessAnswers', rows);
+  }
+
   // Media helpers ─────────────────────────────────────────────────────────────
   function setImage(url: string | undefined) {
     onChange('mediaUrl', undefined);
@@ -258,6 +305,9 @@ export function questionOps(q: ImportQuestion, onChange: ChangeFn) {
     addMatchPair,
     removeMatchPair,
     setBlankAccepted,
+    addPointlessRow,
+    updatePointlessRow,
+    removePointlessRow,
     setImage,
     setYouTube,
     clearMedia,

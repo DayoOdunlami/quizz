@@ -1,4 +1,15 @@
-import { ArrowRight, Check, GripVertical, Presentation, SkipForward, X } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  Check,
+  Copy,
+  GripVertical,
+  Presentation,
+  SkipForward,
+  Sparkles,
+  X,
+  Zap,
+} from 'lucide-react';
 import { useState } from 'react';
 import { type LatLng, MapPicker } from '@/components/GeoMap';
 import { QuadOptionGrid } from '@/components/game/QuadOptionGrid';
@@ -15,10 +26,12 @@ import { Input } from '@/components/ui/input';
 import { countBlanks, hasQuestionImage, quadColor } from '@/helpers';
 import { arrayMove, usePointerReorder } from '@/hooks/usePointerReorder';
 import { cn } from '@/lib/utils';
-import type { QuestionPayload } from '@/types';
+import type { ConfidentBoost, QuestionPayload } from '@/types';
 
 interface Props {
   question: QuestionPayload;
+  /** Current player's id (used to exclude self from Confident? Copy/Swap pickers). */
+  playerId?: number;
   /** Presentation mode: media lives on the big screen, this phone only answers. */
   controller?: boolean;
   showQuestionText?: boolean;
@@ -51,10 +64,17 @@ interface Props {
   onOrderSubmit: (order: number[]) => void;
   onGeoSubmit: (lat: number, lng: number) => void;
   onMatchingSubmit: (links: Array<number | null>) => void;
+  onConfidentSubmit?: (payload: {
+    low: number | null;
+    high: number | null;
+    boost?: ConfidentBoost;
+  }) => void;
+  onPointlessSubmit?: (answer: string) => void;
 }
 
 export function QuestionScreen({
   question,
+  playerId,
   controller = false,
   showQuestionText = true,
   timeLeft,
@@ -85,10 +105,14 @@ export function QuestionScreen({
   onOrderSubmit,
   onGeoSubmit,
   onMatchingSubmit,
+  onConfidentSubmit,
+  onPointlessSubmit,
 }: Props) {
   const isTrueFalse = question.questionType === 'true_false';
   const isOpenText = question.questionType === 'open_text';
   const isClosestTo = question.questionType === 'closest_to';
+  const isConfidentRange = question.questionType === 'confident_range';
+  const isPointless = question.questionType === 'pointless';
   const isMultiSelect = question.questionType === 'multi_select';
   const isMultipleChoice = question.questionType === 'multiple_choice';
   const isFillBlank = question.questionType === 'fill_blank';
@@ -114,6 +138,17 @@ export function QuestionScreen({
   );
   const [selectedLeft, setSelectedLeft] = useState<number | null>(null);
   const [links, setLinks] = useState<Array<number | null>>(() => question.options.map(() => null));
+
+  // Confident? ephemeral state
+  const [confLow, setConfLow] = useState('');
+  const [confHigh, setConfHigh] = useState('');
+  const [confBoostKind, setConfBoostKind] = useState<'none' | 'double' | 'copy' | 'swap'>('none');
+  const [copyTargetId, setCopyTargetId] = useState<number | null>(null);
+  const [swapTargets, setSwapTargets] = useState<number[]>([]);
+
+  // Pointless ephemeral state
+  const [pointlessInput, setPointlessInput] = useState('');
+
   const reorder = usePointerReorder(
     (from, to) => setOrder((prev) => arrayMove(prev, from, to)),
     localSubmitted,
@@ -131,6 +166,12 @@ export function QuestionScreen({
     setClosestInputIsInteger(Number.isInteger(closestValue));
     setSelectedLeft(null);
     setLinks(question.options.map(() => null));
+    setConfLow('');
+    setConfHigh('');
+    setConfBoostKind('none');
+    setCopyTargetId(null);
+    setSwapTargets([]);
+    setPointlessInput('');
   }
 
   const hasAnswered =
@@ -184,6 +225,36 @@ export function QuestionScreen({
     if (localSubmitted) return;
     setLocalSubmitted(true);
     onMatchingSubmit(links);
+  }
+
+  function submitConfident() {
+    if (localSubmitted || !onConfidentSubmit) return;
+    let boost: ConfidentBoost | undefined;
+    if (confBoostKind === 'double') {
+      boost = { kind: 'double' };
+    } else if (confBoostKind === 'copy') {
+      if (copyTargetId === null) return;
+      boost = { kind: 'copy', targetPlayerId: copyTargetId };
+      setLocalSubmitted(true);
+      onConfidentSubmit({ low: null, high: null, boost });
+      return;
+    } else if (confBoostKind === 'swap') {
+      if (swapTargets.length !== 2) return;
+      boost = { kind: 'swap', targetA: swapTargets[0], targetB: swapTargets[1] };
+    }
+    const low = Number(confLow);
+    const high = Number(confHigh);
+    if (!confLow.trim() || !confHigh.trim() || !Number.isFinite(low) || !Number.isFinite(high)) {
+      return;
+    }
+    setLocalSubmitted(true);
+    onConfidentSubmit({ low: Math.min(low, high), high: Math.max(low, high), boost });
+  }
+
+  function submitPointless() {
+    if (localSubmitted || !onPointlessSubmit || !pointlessInput.trim()) return;
+    setLocalSubmitted(true);
+    onPointlessSubmit(pointlessInput.trim());
   }
 
   if (reading) {
@@ -459,6 +530,289 @@ export function QuestionScreen({
             labelClassName="flex-none"
             onSelect={onAnswer}
           />
+        ) : isConfidentRange ? (
+          <div className="p-5">
+            <div
+              className="option-stagger space-y-4 rounded-2xl border border-border p-5"
+              style={{ background: 'var(--surface2)' }}
+            >
+              {(() => {
+                const otherPlayers = (question.roster ?? []).filter((p) => p.playerId !== playerId);
+                const boostsUsed = question.confidentBoostsUsed ?? {
+                  copy: false,
+                  swap: false,
+                  double: false,
+                };
+                const isCopy = confBoostKind === 'copy';
+                const parsedLow = confLow.trim() ? Number(confLow) : Number.NaN;
+                const parsedHigh = confHigh.trim() ? Number(confHigh) : Number.NaN;
+                const validRange = Number.isFinite(parsedLow) && Number.isFinite(parsedHigh);
+                const span = validRange ? Math.abs(parsedHigh - parsedLow) : null;
+                const isExact = span === 0;
+                const canSubmit =
+                  !localSubmitted &&
+                  (isCopy
+                    ? copyTargetId !== null
+                    : validRange && (confBoostKind !== 'swap' || swapTargets.length === 2));
+
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>
+                        Smaller accurate range scores more!
+                        {question.unit ? ` Unit: ${question.unit}` : ''}
+                      </span>
+                      {question.rangeMin != null && question.rangeMax != null && (
+                        <span>
+                          Hint: ~{question.rangeMin.toLocaleString()}–
+                          {question.rangeMax.toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+
+                    {!isCopy ? (
+                      <>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="confident-low"
+                              className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                            >
+                              From {question.unit ? `(${question.unit})` : ''}
+                            </label>
+                            <Input
+                              id="confident-low"
+                              type="number"
+                              step="any"
+                              inputMode="decimal"
+                              value={confLow}
+                              disabled={localSubmitted}
+                              onChange={(e) => setConfLow(e.target.value)}
+                              onKeyDown={(e) => e.key === 'Enter' && canSubmit && submitConfident()}
+                              placeholder="Min"
+                              className="text-center text-lg font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="confident-high"
+                              className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                            >
+                              To {question.unit ? `(${question.unit})` : ''}
+                            </label>
+                            <Input
+                              id="confident-high"
+                              type="number"
+                              step="any"
+                              inputMode="decimal"
+                              value={confHigh}
+                              disabled={localSubmitted}
+                              onChange={(e) => setConfHigh(e.target.value)}
+                              onKeyDown={(e) => e.key === 'Enter' && canSubmit && submitConfident()}
+                              placeholder="Max"
+                              className="text-center text-lg font-bold"
+                            />
+                          </div>
+                        </div>
+
+                        {span !== null && (
+                          <div
+                            className={cn(
+                              'rounded-lg border px-3 py-2 text-center text-xs font-semibold',
+                              isExact
+                                ? 'border-amber-400/60 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+                            )}
+                          >
+                            {isExact ? (
+                              <span className="inline-flex items-center gap-1">
+                                <Sparkles className="size-3.5" /> Exact Bullseye! (1.5× bonus if
+                                spot on)
+                              </span>
+                            ) : (
+                              <>
+                                Range width: <strong>{span.toLocaleString()}</strong>
+                                {question.unit ? ` ${question.unit}` : ''}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="rounded-xl border border-primary/40 bg-primary/10 px-3.5 py-2.5 text-center text-xs font-semibold text-primary">
+                        Copying another player&apos;s range — pick who you trust below!
+                      </div>
+                    )}
+
+                    {/* Confidence Boosts (1 use each per game) */}
+                    <div className="space-y-2 border-t border-border/70 pt-3">
+                      <p className="text-[0.72rem] font-bold uppercase tracking-wider text-muted-foreground">
+                        Confidence Boosts (optional · 1 use each)
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={confBoostKind === 'double' ? 'default' : 'outline'}
+                          disabled={localSubmitted || boostsUsed.double}
+                          onClick={() =>
+                            setConfBoostKind((cur) => (cur === 'double' ? 'none' : 'double'))
+                          }
+                        >
+                          <Zap className="size-3.5" /> 2× Double
+                          {boostsUsed.double ? ' (used)' : ''}
+                        </Button>
+                        {otherPlayers.length >= 1 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={confBoostKind === 'copy' ? 'default' : 'outline'}
+                            disabled={localSubmitted || boostsUsed.copy}
+                            onClick={() => {
+                              setConfBoostKind((cur) => (cur === 'copy' ? 'none' : 'copy'));
+                              setCopyTargetId(null);
+                            }}
+                          >
+                            <Copy className="size-3.5" /> Copy
+                            {boostsUsed.copy ? ' (used)' : ''}
+                          </Button>
+                        )}
+                        {otherPlayers.length >= 2 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={confBoostKind === 'swap' ? 'default' : 'outline'}
+                            disabled={localSubmitted || boostsUsed.swap}
+                            onClick={() => {
+                              setConfBoostKind((cur) => (cur === 'swap' ? 'none' : 'swap'));
+                              setSwapTargets([]);
+                            }}
+                          >
+                            <ArrowLeftRight className="size-3.5" /> Swap 2 Rivals
+                            {boostsUsed.swap ? ' (used)' : ''}
+                          </Button>
+                        )}
+                      </div>
+
+                      {confBoostKind === 'copy' && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {otherPlayers.map((p) => (
+                            <Button
+                              key={p.playerId}
+                              type="button"
+                              size="sm"
+                              variant={copyTargetId === p.playerId ? 'default' : 'outline'}
+                              disabled={localSubmitted}
+                              onClick={() => setCopyTargetId(p.playerId)}
+                            >
+                              {p.username}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+
+                      {confBoostKind === 'swap' && (
+                        <div className="space-y-1.5 pt-1">
+                          <p className="text-xs text-muted-foreground">
+                            Pick 2 other players to swap ranges after reveal ({swapTargets.length}
+                            /2):
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {otherPlayers.map((p) => {
+                              const picked = swapTargets.includes(p.playerId);
+                              return (
+                                <Button
+                                  key={p.playerId}
+                                  type="button"
+                                  size="sm"
+                                  variant={picked ? 'default' : 'outline'}
+                                  disabled={localSubmitted || (!picked && swapTargets.length >= 2)}
+                                  onClick={() =>
+                                    setSwapTargets((prev) =>
+                                      prev.includes(p.playerId)
+                                        ? prev.filter((id) => id !== p.playerId)
+                                        : [...prev, p.playerId],
+                                    )
+                                  }
+                                >
+                                  {p.username}
+                                </Button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="lg"
+                      className="w-full"
+                      onClick={submitConfident}
+                      disabled={!canSubmit}
+                    >
+                      {localSubmitted ? (
+                        'Locked in!'
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5">
+                          Lock In Range <ArrowRight className="size-4" />
+                        </span>
+                      )}
+                    </Button>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        ) : isPointless ? (
+          <div className="p-5">
+            <div
+              className="option-stagger space-y-3 rounded-2xl border border-border p-5"
+              style={{ background: 'var(--surface2)' }}
+            >
+              <label
+                htmlFor="pointless-answer"
+                className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+              >
+                Name the most obscure valid answer (0 = Pointless jackpot!)
+              </label>
+              <Input
+                id="pointless-answer"
+                type="text"
+                value={pointlessInput}
+                onChange={(e) => setPointlessInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submitPointless()}
+                disabled={localSubmitted}
+                placeholder="Type an obscure valid answer…"
+                className="text-lg"
+              />
+              {question.pointlessAnswerCount ? (
+                <p className="text-xs text-muted-foreground">
+                  {question.pointlessAnswerCount} valid answers
+                  {question.pointlessZeroCount
+                    ? ` · ${question.pointlessZeroCount} Pointless (0-pt) answer${question.pointlessZeroCount === 1 ? '' : 's'} to find`
+                    : ''}
+                </p>
+              ) : null}
+              <Button
+                type="button"
+                variant="default"
+                size="lg"
+                className="w-full"
+                onClick={submitPointless}
+                disabled={localSubmitted || !pointlessInput.trim()}
+              >
+                {localSubmitted ? (
+                  'Locked in!'
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    Lock In Answer <ArrowRight className="size-4" />
+                  </span>
+                )}
+              </Button>
+            </div>
+          </div>
         ) : isClosestTo ? (
           <div style={{ padding: '20px' }}>
             <div

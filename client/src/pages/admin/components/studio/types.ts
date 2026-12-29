@@ -14,6 +14,8 @@ export const TYPE_SHORT: Record<QuestionType, string> = {
   true_false: 'T/F',
   open_text: 'Text',
   closest_to: 'Slider',
+  confident_range: 'Confident?',
+  pointless: 'Pointless',
   fill_blank: 'Blank',
   ordering: 'Order',
   geo: 'Map',

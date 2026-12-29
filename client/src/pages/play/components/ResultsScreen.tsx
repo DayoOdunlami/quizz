@@ -127,6 +127,8 @@ function YourAnswer({ entry, results }: { entry: LeaderboardEntry; results: Ques
 export function ResultsScreen({ results, playerId, autoAdvanceLeft, onReveal }: Props) {
   const myEntry = results.leaderboard.find((e) => e.playerId === playerId);
   const isClosestTo = results.questionType === 'closest_to';
+  const isConfidentRange = results.questionType === 'confident_range';
+  const isPointless = results.questionType === 'pointless';
   const isPoll = results.questionType === 'poll';
   const closestList = results.closestRanking ?? [];
 
@@ -165,11 +167,59 @@ export function ResultsScreen({ results, playerId, autoAdvanceLeft, onReveal }: 
             myChosenIndex={myEntry?.chosenIndex}
             myChosenIndices={myEntry?.chosenIndices}
             myChosenPoint={myEntry?.chosenPoint}
+            highlightPlayerId={playerId}
           />
         </CardContent>
       </Card>
 
-      {myEntry && !isClosestTo && !isPoll && <YourAnswer entry={myEntry} results={results} />}
+      {myEntry && !isClosestTo && !isConfidentRange && !isPointless && !isPoll && (
+        <YourAnswer entry={myEntry} results={results} />
+      )}
+
+      {myEntry && isConfidentRange && (
+        <AppAlert
+          variant={myEntry.isCorrect ? 'success' : 'error'}
+          className={cn(
+            'text-center text-[1.05rem] font-semibold',
+            myEntry.isCorrect ? 'result-flash-correct' : 'result-flash-wrong',
+          )}
+        >
+          {myEntry.confidentOutcome?.outcomeLabel ?? (myEntry.isCorrect ? 'In range!' : 'Missed')}{' '}
+          {myEntry.questionScore > 0 ? (
+            <>
+              <span className="score-pop">+{myEntry.questionScore}</span> pts · Total:{' '}
+              {myEntry.totalScore.toLocaleString()}
+            </>
+          ) : (
+            <>— {myEntry.totalScore.toLocaleString()} pts total</>
+          )}
+        </AppAlert>
+      )}
+
+      {myEntry && isPointless && (
+        <AppAlert
+          variant={myEntry.isCorrect ? 'success' : 'error'}
+          className={cn(
+            'text-center text-[1.05rem] font-semibold',
+            myEntry.isCorrect ? 'result-flash-correct' : 'result-flash-wrong',
+          )}
+        >
+          {myEntry.pointlessOutcome?.isPointless ? (
+            <>
+              POINTLESS! (0) <span className="score-pop">+{myEntry.questionScore}</span> pts ·
+              Total: {myEntry.totalScore.toLocaleString()}
+            </>
+          ) : myEntry.isCorrect ? (
+            <>
+              Scored {myEntry.pointlessOutcome?.pointlessScore} ·{' '}
+              <span className="score-pop">+{myEntry.questionScore}</span> pts · Total:{' '}
+              {myEntry.totalScore.toLocaleString()}
+            </>
+          ) : (
+            <>Incorrect (100) — {myEntry.totalScore.toLocaleString()} pts total</>
+          )}
+        </AppAlert>
+      )}
 
       {myEntry && isClosestTo && (
         <AppAlert
@@ -204,7 +254,7 @@ export function ResultsScreen({ results, playerId, autoAdvanceLeft, onReveal }: 
         </AppAlert>
       )}
 
-      {myEntry && !isClosestTo && !isPoll && (
+      {myEntry && !isClosestTo && !isConfidentRange && !isPointless && !isPoll && (
         <AppAlert
           variant={myEntry.isCorrect ? 'success' : 'error'}
           className={cn(

@@ -1,9 +1,11 @@
 import { Check, MapPin } from 'lucide-react';
 import { type MapGuess, MapReveal } from '@/components/GeoMap';
+import { ConfidentReveal } from '@/components/game/ConfidentReveal';
+import { PointlessReveal } from '@/components/game/PointlessReveal';
 import { OptionText } from '@/components/OptionText';
 import { QuestionExplanation } from '@/components/QuestionExplanation';
 import { optionLetter } from '@/helpers';
-import type { QuestionResults } from '@/types';
+import type { LeaderboardEntry, QuestionResults } from '@/types';
 
 interface Props {
   results: Pick<
@@ -20,13 +22,20 @@ interface Props {
     | 'options'
     | 'rangeMin'
     | 'rangeMax'
+    | 'unit'
+    | 'pointlessAnswers'
     | 'explanation'
-  >;
+  > & {
+    leaderboard?: LeaderboardEntry[];
+    pointlessRanking?: LeaderboardEntry[];
+  };
   /** Player view: highlight chosen vs correct options */
   myChosenIndex?: number | null;
   myChosenIndices?: number[] | null;
   /** Player view: where this player dropped their pin, for geo questions */
   myChosenPoint?: { lat: number; lng: number } | null;
+  /** Player view: highlight this player's row in Confident? / Pointless reveals */
+  highlightPlayerId?: number;
   /** Geo: every player's pin. Without it the map shows only `myChosenPoint`. */
   mapGuesses?: MapGuess[];
   animate?: boolean;
@@ -37,12 +46,15 @@ export function QuestionReveal({
   myChosenIndex,
   myChosenIndices,
   myChosenPoint,
+  highlightPlayerId,
   mapGuesses,
   animate = false,
 }: Props) {
   const isOpenText = results.questionType === 'open_text';
   const isMultiSelect = results.questionType === 'multi_select';
   const isClosestTo = results.questionType === 'closest_to';
+  const isConfidentRange = results.questionType === 'confident_range';
+  const isPointless = results.questionType === 'pointless';
   const isFillBlank = results.questionType === 'fill_blank';
   const isOrdering = results.questionType === 'ordering';
   const isGeo = results.questionType === 'geo';
@@ -51,7 +63,20 @@ export function QuestionReveal({
 
   return (
     <>
-      {isFillBlank ? (
+      {isConfidentRange ? (
+        <ConfidentReveal
+          correctAnswer={results.correctAnswer}
+          unit={results.unit}
+          entries={results.leaderboard}
+          highlightPlayerId={highlightPlayerId}
+        />
+      ) : isPointless ? (
+        <PointlessReveal
+          pointlessAnswers={results.pointlessAnswers}
+          ranking={results.pointlessRanking}
+          highlightPlayerId={highlightPlayerId}
+        />
+      ) : isFillBlank ? (
         <div className="result-reveal-correct rounded-lg border border-ok/30 bg-ok/10 px-4 py-3">
           <p className="mb-2 text-[0.78rem] text-muted-foreground">Correct answers</p>
           <ol className="list-decimal space-y-1 pl-5">

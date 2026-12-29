@@ -308,7 +308,38 @@ export default function Game() {
     });
   }
 
+  function submitConfident(payload: {
+    low: number | null;
+    high: number | null;
+    boost?: import('@/types').ConfidentBoost;
+  }) {
+    if (!question || phase !== 'question') return;
+    socket.emit('player:answer', {
+      sessionId: effectiveSessionId,
+      questionId: question.questionId,
+      chosenIndex: -9,
+      playerId,
+      chosenText: JSON.stringify(payload),
+    });
+  }
+
+  function submitPointless(answer: string) {
+    if (!question || phase !== 'question') return;
+    socket.emit('player:answer', {
+      sessionId: effectiveSessionId,
+      questionId: question.questionId,
+      chosenIndex: -10,
+      playerId,
+      chosenText: answer,
+    });
+  }
+
   function commitStreakOnReveal() {
+    if (results?.questionType === 'confident_range') {
+      const me = results.leaderboard.find((e) => e.playerId === playerId);
+      if (me) setStreak((prev) => (me.isCorrect ? prev + 1 : 0));
+      return;
+    }
     if (!answerResult || answerResult.wasPassJoker) return;
     setStreak(answerResult.isCorrect ? (answerResult.streak ?? 0) : 0);
   }
@@ -335,6 +366,7 @@ export default function Game() {
       return (
         <QuestionScreen
           question={question}
+          playerId={playerId}
           controller={presentationMode}
           timeLeft={questionTimer.seconds}
           reading={questionTimer.reading}
@@ -371,6 +403,8 @@ export default function Game() {
           onOrderSubmit={submitOrder}
           onGeoSubmit={submitGeo}
           onMatchingSubmit={submitMatching}
+          onConfidentSubmit={submitConfident}
+          onPointlessSubmit={submitPointless}
         />
       );
 

@@ -43,6 +43,8 @@ export type QuestionType =
   | 'open_text'
   | 'multi_select'
   | 'closest_to'
+  | 'confident_range'
+  | 'pointless'
   | 'fill_blank'
   | 'ordering'
   | 'geo'
@@ -53,6 +55,13 @@ export type QuestionType =
   | 'title_slide'
   /** Shows the current leaderboard under the title in `text`. No answers. */
   | 'standings_slide';
+
+/** Pointless-style valid answer with a 0–100 obscurity score (0 = Pointless). */
+export interface PointlessAnswerOption {
+  answer: string;
+  score: number;
+  aliases?: string[];
+}
 
 /**
  * GeoGuessr-style config: the correct location as real-world coordinates.
@@ -74,6 +83,10 @@ export interface QuizQuestion {
   explanation?: string;
   rangeMin?: number;
   rangeMax?: number;
+  /** confident_range: optional display unit (e.g. "years", "km", "%"). */
+  unit?: string;
+  /** pointless: curated valid answers with 0–100 obscurity scores. */
+  pointlessAnswers?: PointlessAnswerOption[];
   questionType?: QuestionType;
   correctAnswer?: string;
   mediaUrl?: string;
@@ -169,6 +182,8 @@ export interface DbQuestion {
   geo: string | null; // JSON GeoPoint {x,y}, used for geo
   matches: string | null; // JSON string[], index-aligned with options, used for matching
   tags: string | null; // JSON string[] of free-form labels
+  unit: string | null; // confident_range display unit
+  pointless_answers: string | null; // JSON PointlessAnswerOption[]
 }
 
 export interface DbSession {

@@ -32,6 +32,7 @@ export function createActiveSession(
     correctAnswerCount: new Map(),
     playerStreaks: new Map(),
     playerAvatars: new Map(),
+    playerNames: new Map(),
     questionTimer: null,
     questionStartedAt: null,
     resultsTimer: null,
@@ -43,6 +44,10 @@ export function createActiveSession(
     gameSettings: defaultGameSettings(),
     playerJokersUsed: new Map(),
     playerFiftyFiftyIndices: new Map(),
+    playerConfidentBoosts: new Map(),
+    scoredConfidentQuestions: new Set(),
+    persistedAnswerCounts: new Map(),
+    resultsTriggered: new Set(),
     // Per-game seed so answer options shuffle differently each game, but stay
     // stable within the game. Derived from the session id (not Math.random())
     // so a cold rebuild after a server restart recomputes the SAME permutation —
@@ -76,6 +81,8 @@ export interface ActiveSession {
   playerStreaks: Map<number, number>;
   // playerId → base64 data URI or emoji string
   playerAvatars: Map<number, string>;
+  // playerId → display username (used for Confident? Copy/Swap target lists)
+  playerNames: Map<number, string>;
   questionTimer: ReturnType<typeof setTimeout> | null;
   // Timestamp (Date.now()) when the current question was sent to players
   questionStartedAt: number | null;
@@ -95,6 +102,14 @@ export interface ActiveSession {
   playerJokersUsed: Map<number, { pass: boolean; fiftyFifty: boolean }>;
   // Per-player 50/50 eliminated indices for the current question (reset per question)
   playerFiftyFiftyIndices: Map<number, number[]>;
+  // Per-player Confident? boosts used in this session (1 each per game)
+  playerConfidentBoosts: Map<number, { copy: boolean; swap: boolean; double: boolean }>;
+  // Question IDs whose deferred Confident? comparative scoring has been committed
+  scoredConfidentQuestions: Set<number>;
+  // questionId → count of answer rows committed to SQLite (guards early showResults)
+  persistedAnswerCounts: Map<number, number>;
+  // Question IDs for which showResults has already been triggered
+  resultsTriggered: Set<number>;
   // Random seed mixed into the per-question answer-option shuffle (see shuffle.ts)
   answerSeed: number;
 }

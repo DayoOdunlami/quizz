@@ -132,6 +132,8 @@ export async function initDb(): Promise<void> {
     `ALTER TABLE quizzes ADD COLUMN language TEXT NOT NULL DEFAULT 'fr'`,
     `ALTER TABLE sessions ADD COLUMN presentation_mode INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE sessions ADD COLUMN choose_quiz_maker INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE questions ADD COLUMN unit TEXT`,
+    `ALTER TABLE questions ADD COLUMN pointless_answers TEXT`,
   ];
   for (const sql of columnMigrations) {
     try {
@@ -168,6 +170,9 @@ export async function initDb(): Promise<void> {
       hashedPassword,
     ]);
   }
+
+  const { seedUltimateShowIfEmpty } = await import('./seedShowcase');
+  await seedUltimateShowIfEmpty(db);
 }
 
 /** All players in a session, highest score first (shared leaderboard source). */

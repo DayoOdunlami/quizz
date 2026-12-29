@@ -14,6 +14,8 @@ interface Props {
   myChosenIndices?: number[] | null;
   /** Player view: where this player dropped their pin, for geo questions */
   myChosenPoint?: { lat: number; lng: number } | null;
+  /** Player view: highlight this player's row in Confident? / Pointless reveals */
+  highlightPlayerId?: number;
 }
 
 /** Tally per-option votes from the leaderboard (fallback when the server omits it). */
@@ -45,6 +47,7 @@ export function QuestionDistribution({
   myChosenIndex,
   myChosenIndices,
   myChosenPoint,
+  highlightPlayerId,
 }: Props) {
   const isOptionBased =
     results.questionType === 'multiple_choice' ||
@@ -89,6 +92,7 @@ export function QuestionDistribution({
         myChosenIndex={myChosenIndex}
         myChosenIndices={myChosenIndices}
         myChosenPoint={myChosenPoint}
+        highlightPlayerId={highlightPlayerId}
         mapGuesses={mapGuesses}
         animate
       />

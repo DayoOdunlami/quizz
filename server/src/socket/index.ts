@@ -1,10 +1,16 @@
 import type { Server as HttpServer } from 'node:http';
 import { type Socket, Server as SocketServer } from 'socket.io';
 import { parseIntegerInRange, scoreClosestToGuess } from '../closestTo';
+import {
+  type ConfidentPlayerOutcome,
+  parseConfidentSubmission,
+  scoreConfidentRound,
+} from '../confidentScoring';
 import { config } from '../config';
 import { db, getRankedPlayers } from '../db';
 import { verifyToken } from '../middleware';
 import { linkPlayerToUser, resolveUserFromAuthToken, seedPlayProfile } from '../playProfile';
+import { parsePointlessAnswers, scorePointlessAnswer } from '../pointlessScoring';
 import {
   computeSpeedBonus,
   geoDistanceKm,
@@ -529,6 +535,7 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
           if (oldSocketId) state.socketPlayers.delete(oldSocketId);
           state.playerSockets.set(playerId, socket.id);
           state.socketPlayers.set(socket.id, playerId);
+          state.playerNames.set(playerId, cleanName);
           if (avatar) state.playerAvatars.set(playerId, avatar);
 
           const locale = data.locale || existing.locale || 'base';
@@ -541,6 +548,9 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
             'SELECT * FROM players WHERE session_id = ?',
             session.id,
           );
+          for (const p of players) {
+            state.playerNames.set(p.id, p.username);
+          }
 
           socket.emit('player:joined', {
             playerId,
@@ -610,6 +620,7 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
 
         state.playerSockets.set(playerId, socket.id);
         state.socketPlayers.set(socket.id, playerId);
+        state.playerNames.set(playerId, cleanName);
         if (avatar) state.playerAvatars.set(playerId, avatar);
         state.playerLocales.set(playerId, joinLocale);
 
@@ -617,6 +628,9 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
           'SELECT * FROM players WHERE session_id = ?',
           session.id,
         );
+        for (const p of players) {
+          state.playerNames.set(p.id, p.username);
+        }
 
         socket.emit('player:joined', {
           playerId,
@@ -677,10 +691,67 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
         let score = 0;
         let newStreak = 0;
 
+        let storedTextOverride: string | undefined;
+
         if (currentQ.question_type === 'poll') {
           // Opinion vote: no right answer, no points, and the streak carries over untouched.
           newStreak = state.playerStreaks.get(playerId) ?? 0;
-          if (chosenIndex == null || chosenIndex < 0) return;
+          if (chosenIndex == null || chosenIndex < 0) {
+            answered.delete(playerId);
+            return;
+          }
+        } else if (currentQ.question_type === 'confident_range') {
+          // Confident? scores comparatively across ALL submitted ranges once the
+          // round ends (inside showResults). Here we validate the submission,
+          // enforce one-use-per-game Confidence Boosts, and store the payload.
+          const parsed = parseConfidentSubmission(chosenText);
+          if (!parsed) {
+            answered.delete(playerId);
+            return;
+          }
+          const boosts = state.playerConfidentBoosts.get(playerId) ?? {
+            copy: false,
+            swap: false,
+            double: false,
+          };
+          if (parsed.boost) {
+            if (parsed.boost.kind === 'double') {
+              if (boosts.double) parsed.boost = undefined;
+              else boosts.double = true;
+            } else if (parsed.boost.kind === 'copy') {
+              if (boosts.copy || parsed.boost.targetPlayerId === playerId) {
+                answered.delete(playerId);
+                return;
+              }
+              boosts.copy = true;
+            } else if (parsed.boost.kind === 'swap') {
+              if (
+                boosts.swap ||
+                parsed.boost.targetA === playerId ||
+                parsed.boost.targetB === playerId
+              ) {
+                parsed.boost = undefined;
+              } else {
+                boosts.swap = true;
+              }
+            }
+            state.playerConfidentBoosts.set(playerId, boosts);
+          }
+          storedTextOverride = JSON.stringify(parsed);
+          newStreak = state.playerStreaks.get(playerId) ?? 0;
+        } else if (currentQ.question_type === 'pointless') {
+          const entries = parsePointlessAnswers(currentQ.pointless_answers);
+          const scored = scorePointlessAnswer(chosenText, entries, currentQ.base_score);
+          isCorrect = scored.isCorrect;
+          score = scored.points;
+          const streak = applyStreakBonus(state, playerId, isCorrect);
+          newStreak = streak.newStreak;
+          if (isCorrect) {
+            const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
+            state.correctAnswerCount.set(questionId, correctCount + 1);
+            score += streak.bonus;
+          }
+          storedTextOverride = (chosenText ?? '').trim();
         } else if (currentQ.question_type === 'closest_to') {
           const min = currentQ.range_min ?? 0;
           const max = currentQ.range_max ?? 100;
@@ -827,6 +898,8 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
           ordering: -6,
           geo: -7,
           matching: -8,
+          confident_range: -9,
+          pointless: -10,
         };
         const storedIndex = sentinelIndex[currentQ.question_type] ?? chosenIndex;
         const storedChosenIndices =
@@ -848,7 +921,7 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
           isCorrect,
           score,
           streak: newStreak,
-          chosenText: chosenText ?? null,
+          chosenText: storedTextOverride ?? chosenText ?? null,
           chosenIndices: storedChosenIndices,
         });
       },
@@ -1070,8 +1143,12 @@ async function recordAnswer(opts: {
     totalPlayers: state.playerSockets.size,
   });
 
-  // Auto advance if everyone answered
-  if (answered.size >= state.playerSockets.size) {
+  // Track committed DB rows so concurrent submissions all land before showResults runs.
+  const persisted = (state.persistedAnswerCounts.get(questionId) ?? 0) + 1;
+  state.persistedAnswerCounts.set(questionId, persisted);
+
+  // Auto advance once every connected player's answer has been persisted
+  if (persisted >= state.playerSockets.size && !state.resultsTriggered.has(questionId)) {
     if (state.questionTimer) {
       clearTimeout(state.questionTimer);
       state.questionTimer = null;
@@ -1341,6 +1418,13 @@ function sendQuestion(io: SocketServer, state: ActiveSession, index: number): vo
   }
 
   const payload = buildQuestionPayload(q, index, state.questions, state.answerSeed);
+  if (q.question_type === 'confident_range') {
+    payload.roster = [...state.playerNames.entries()].map(([id, username]) => ({
+      playerId: id,
+      username,
+      avatar: state.playerAvatars.get(id),
+    }));
+  }
 
   state.questionPhase = 'question';
   state.lastQuestionPayload = payload;
@@ -1354,7 +1438,7 @@ function sendQuestion(io: SocketServer, state: ActiveSession, index: number): vo
   if (state.presentationMode) emitAnswerKey(io, state, q);
   for (const playerId of state.playerSockets.keys()) {
     const locale = state.playerLocales.get(playerId) ?? 'base';
-    const playerPayload =
+    const basePayload =
       locale === 'base'
         ? payload
         : buildQuestionPayload(
@@ -1363,6 +1447,18 @@ function sendQuestion(io: SocketServer, state: ActiveSession, index: number): vo
             state.questions,
             state.answerSeed,
           );
+    const playerPayload =
+      q.question_type === 'confident_range'
+        ? {
+            ...basePayload,
+            roster: payload.roster,
+            confidentBoostsUsed: state.playerConfidentBoosts.get(playerId) ?? {
+              copy: false,
+              swap: false,
+              double: false,
+            },
+          }
+        : basePayload;
     io.to(`player:${playerId}`).emit('game:question', playerPayload);
   }
 
@@ -1481,6 +1577,8 @@ async function restoreSlide(
 function showResults(io: SocketServer, state: ActiveSession, questionId: number): void {
   const q = state.questions.find((x) => x.id === questionId);
   if (!q) return;
+  if (state.resultsTriggered.has(questionId)) return;
+  state.resultsTriggered.add(questionId);
 
   Promise.all([
     getRankedPlayers(state.sessionId),
@@ -1492,6 +1590,7 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
         chosen_indices: string | null;
         is_correct: number;
         score: number;
+        answer_order: number;
         chosen_text: string | null;
       }>
     >(
@@ -1499,13 +1598,67 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
       state.sessionId,
       questionId,
     ),
-  ]).then(([players, answers]) => {
-    const answerMap = new Map(answers.map((a) => [a.player_id, a]));
+  ]).then(async ([initialPlayers, answers]) => {
+    let players = initialPlayers;
     const isClosestTo = q.question_type === 'closest_to';
+    const isConfidentRange = q.question_type === 'confident_range';
+    const isPointless = q.question_type === 'pointless';
     const isOrdering = q.question_type === 'ordering';
     const isFillBlank = q.question_type === 'fill_blank';
     const isGeo = q.question_type === 'geo';
     const isMatching = q.question_type === 'matching';
+
+    // Confident? comparative scoring runs once per question when results open.
+    let confidentOutcomes: Map<number, ConfidentPlayerOutcome> | undefined;
+    if (isConfidentRange) {
+      const target = Number(q.correct_answer);
+      const inputs = answers.flatMap((a) => {
+        const sub = parseConfidentSubmission(a.chosen_text);
+        if (!sub) return [];
+        return [
+          {
+            playerId: a.player_id,
+            username: a.username,
+            submission: sub,
+            answerOrder: a.answer_order ?? 0,
+          },
+        ];
+      });
+      if (Number.isFinite(target)) {
+        confidentOutcomes = scoreConfidentRound(inputs, target, q.base_score);
+        if (!state.scoredConfidentQuestions.has(questionId)) {
+          state.scoredConfidentQuestions.add(questionId);
+          for (const a of answers) {
+            const outcome = confidentOutcomes.get(a.player_id);
+            if (!outcome) continue;
+            const streak = applyStreakBonus(state, a.player_id, outcome.isCorrect);
+            const finalScore = outcome.score + (outcome.isCorrect ? streak.bonus : 0);
+            a.is_correct = outcome.isCorrect ? 1 : 0;
+            a.score = finalScore;
+            await db.run(
+              'UPDATE answers SET is_correct = ?, score = ? WHERE session_id = ? AND question_id = ? AND player_id = ?',
+              a.is_correct,
+              finalScore,
+              state.sessionId,
+              questionId,
+              a.player_id,
+            );
+            if (finalScore > 0) {
+              await db.run(
+                'UPDATE players SET total_score = total_score + ? WHERE id = ?',
+                finalScore,
+                a.player_id,
+              );
+            }
+          }
+          players = await getRankedPlayers(state.sessionId);
+        }
+      }
+    }
+
+    const pointlessEntries = isPointless ? parsePointlessAnswers(q.pointless_answers) : [];
+
+    const answerMap = new Map(answers.map((a) => [a.player_id, a]));
     const correctNumber =
       isClosestTo && q.correct_answer ? Number.parseInt(q.correct_answer, 10) : null;
     const correctGeo = isGeo ? parseLatLng(q.geo) : null;
@@ -1556,6 +1709,22 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
         });
       }
 
+      const confidentOutcome = isConfidentRange
+        ? confidentOutcomes?.get(entry.playerId)
+        : undefined;
+
+      let pointlessOutcome:
+        | { matchedAnswer: string | null; pointlessScore: number; isPointless: boolean }
+        | undefined;
+      if (isPointless && ans) {
+        const scored = scorePointlessAnswer(ans.chosen_text, pointlessEntries, q.base_score);
+        pointlessOutcome = {
+          matchedAnswer: scored.matchedAnswer,
+          pointlessScore: scored.pointlessScore,
+          isPointless: scored.isPointless,
+        };
+      }
+
       return {
         ...entry,
         chosenIndex: ans?.chosen_index ?? null,
@@ -1567,6 +1736,8 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
         chosenPairs,
         chosenPoint,
         distance,
+        confidentOutcome,
+        pointlessOutcome,
         isCorrect: (ans?.is_correct ?? 0) === 1,
         questionScore: ans?.score ?? 0,
       };
@@ -1578,6 +1749,16 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
           .sort(
             (a, b) =>
               (a.distance ?? Number.MAX_SAFE_INTEGER) - (b.distance ?? Number.MAX_SAFE_INTEGER),
+          )
+      : undefined;
+
+    const pointlessRanking = isPointless
+      ? [...leaderboard]
+          .filter((e) => e.pointlessOutcome !== undefined)
+          .sort(
+            (a, b) =>
+              (a.pointlessOutcome?.pointlessScore ?? 100) -
+              (b.pointlessOutcome?.pointlessScore ?? 100),
           )
       : undefined;
 
@@ -1618,6 +1799,7 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
       ...reveal,
       answerDistribution,
       closestRanking,
+      pointlessRanking,
       leaderboard,
       showLeaderboard,
       isLastQuestion: state.currentQuestionIndex >= state.questions.length - 1,
@@ -1674,6 +1856,8 @@ function buildAnswerReveal(q: DbQuestion, answerSeed: number) {
   const rawOptions = JSON.parse(q.options) as string[];
   const options = perm ? perm.map((i) => rawOptions[i]) : rawOptions;
   const isClosestTo = q.question_type === 'closest_to';
+  const isConfidentRange = q.question_type === 'confident_range';
+  const isPointless = q.question_type === 'pointless';
   const isGeo = q.question_type === 'geo';
 
   return {
@@ -1708,8 +1892,12 @@ function buildAnswerReveal(q: DbQuestion, answerSeed: number) {
     geo: isGeo ? (parseLatLng(q.geo) ?? undefined) : undefined,
     imageUrl: isGeo ? normalizeImageUrl(q.image_url) : undefined,
     explanation: q.explanation?.trim() || undefined,
-    rangeMin: isClosestTo ? (q.range_min ?? undefined) : undefined,
-    rangeMax: isClosestTo ? (q.range_max ?? undefined) : undefined,
+    rangeMin: isClosestTo || isConfidentRange ? (q.range_min ?? undefined) : undefined,
+    rangeMax: isClosestTo || isConfidentRange ? (q.range_max ?? undefined) : undefined,
+    unit: isConfidentRange ? q.unit?.trim() || undefined : undefined,
+    pointlessAnswers: isPointless
+      ? parsePointlessAnswers(q.pointless_answers).sort((a, b) => a.score - b.score)
+      : undefined,
   };
 }
 
@@ -1831,6 +2019,19 @@ function buildQuestionPayload(
   if (q.question_type === 'closest_to') {
     payload.rangeMin = q.range_min ?? 0;
     payload.rangeMax = q.range_max ?? 100;
+  }
+
+  if (q.question_type === 'confident_range') {
+    if (q.range_min != null) payload.rangeMin = q.range_min;
+    if (q.range_max != null) payload.rangeMax = q.range_max;
+    if (q.unit?.trim()) payload.unit = q.unit.trim();
+  }
+
+  if (q.question_type === 'pointless') {
+    // Send only how many valid answers exist (never the answers themselves!).
+    const entries = parsePointlessAnswers(q.pointless_answers);
+    payload.pointlessAnswerCount = entries.length;
+    payload.pointlessZeroCount = entries.filter((e) => e.score === 0).length;
   }
 
   if (q.question_type === 'ordering') {

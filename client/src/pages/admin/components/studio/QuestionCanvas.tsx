@@ -155,6 +155,126 @@ export function QuestionCanvas({ q, ops, onChange }: Props) {
         </div>
       )}
 
+      {type === 'confident_range' && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Input
+              noMargin
+              label="Exact Numeric Answer *"
+              type="number"
+              step="any"
+              value={q.correctAnswer ?? ''}
+              onChange={(e) => onChange('correctAnswer', e.target.value)}
+              placeholder="e.g. 1946 or 330"
+            />
+            <Input
+              noMargin
+              label="Unit (optional)"
+              value={q.unit ?? ''}
+              onChange={(e) => onChange('unit', e.target.value || undefined)}
+              placeholder="e.g. metres, films, years, %"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              noMargin
+              label="Hint Min (optional)"
+              type="number"
+              step="any"
+              value={q.rangeMin ?? ''}
+              onChange={(e) =>
+                onChange('rangeMin', e.target.value === '' ? undefined : Number(e.target.value))
+              }
+              placeholder="Optional scale hint"
+            />
+            <Input
+              noMargin
+              label="Hint Max (optional)"
+              type="number"
+              step="any"
+              value={q.rangeMax ?? ''}
+              onChange={(e) =>
+                onChange('rangeMax', e.target.value === '' ? undefined : Number(e.target.value))
+              }
+              placeholder="Optional scale hint"
+            />
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Players submit a <strong>From – To</strong> range simultaneously. The tightest accurate
+            range wins full points, exact bullseyes earn 1.5×, and Confidence Boosts (2× Double,
+            Copy, Swap) are resolved automatically!
+          </p>
+        </div>
+      )}
+
+      {type === 'pointless' && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-muted-foreground">
+              Add accepted answers and their obscurity score (<strong>0 = Pointless jackpot</strong>
+              , 100 = everyone said it).
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={ops.addPointlessRow}>
+              <Plus className="size-3.5" /> Add answer
+            </Button>
+          </div>
+          <div className="space-y-2">
+            {(q.pointlessAnswers ?? []).map((row, i) => (
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: editable answer bank rows
+                key={`pt-${i}`}
+                className="grid grid-cols-[minmax(0,2fr)_90px_minmax(0,2fr)_auto] items-end gap-2 rounded-xl border border-border bg-muted/30 p-2.5"
+              >
+                <Input
+                  noMargin
+                  label={i === 0 ? 'Answer *' : undefined}
+                  value={row.answer}
+                  onChange={(e) => ops.updatePointlessRow(i, { answer: e.target.value })}
+                  placeholder="e.g. Suriname"
+                />
+                <Input
+                  noMargin
+                  label={i === 0 ? 'Score (0–100)' : undefined}
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={row.score}
+                  onChange={(e) =>
+                    ops.updatePointlessRow(i, {
+                      score: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                    })
+                  }
+                />
+                <Input
+                  noMargin
+                  label={i === 0 ? 'Aliases (comma-separated)' : undefined}
+                  value={(row.aliases ?? []).join(', ')}
+                  onChange={(e) =>
+                    ops.updatePointlessRow(i, {
+                      aliases: e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  placeholder="Optional alternates"
+                />
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  disabled={(q.pointlessAnswers ?? []).length <= 1}
+                  onClick={() => ops.removePointlessRow(i)}
+                  title="Remove answer"
+                >
+                  <X className="size-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {type === 'fill_blank' && (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
