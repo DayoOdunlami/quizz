@@ -42,7 +42,10 @@ export function loadConfig(): AppConfig {
   const saved = JSON.parse(raw) as Partial<AppConfig>;
   // Merge: saved values win; any key missing from the file falls back to DEFAULTS
   const cfg = { ...DEFAULTS, ...saved };
-  // Env vars always win over file — useful for Docker deployments
+  // Env vars always win over file — useful for Docker / Cloud Run deployments
+  if (process.env.PORT && Number.isFinite(Number(process.env.PORT))) {
+    cfg.port = Number(process.env.PORT);
+  }
   if (process.env.JWT_SECRET) cfg.jwtSecret = process.env.JWT_SECRET;
   if (process.env.ALLOWED_DOMAIN !== undefined) cfg.allowedDomain = process.env.ALLOWED_DOMAIN;
   if (process.env.PUBLIC_URL) cfg.publicUrl = process.env.PUBLIC_URL;

@@ -1,0 +1,13 @@
+.git/
+.github/
+.env
+.env.*
+node_modules/
+client/node_modules/
+server/node_modules/
+client/dist/
+server/dist/
+data/
+*.tsbuildinfo
+*.log
+quizz-nouveautes.mp4

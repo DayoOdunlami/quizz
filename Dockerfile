@@ -18,10 +18,11 @@ COPY . .
 
 RUN pnpm install --frozen-lockfile
 RUN cd /app/node_modules/.pnpm/sqlite3@5.1.7/node_modules/sqlite3 && npm rebuild --build-from-source
+RUN cd /app/node_modules/.pnpm/bcrypt@6.0.0/node_modules/bcrypt && npm rebuild --build-from-source
 
 RUN pnpm build
 
-EXPOSE 3000
+EXPOSE 8080
 
 ENV DATA_DIR=/data
 
