@@ -120,7 +120,7 @@ export default function Join() {
         pin: string;
         quizTitle: string;
         error?: string;
-      }>('/api/play/bot-match', { method: 'POST', body: JSON.stringify({}) });
+      }>('/api/play/bot-match', { method: 'POST', body: {} });
 
       if (!ok || !data?.pin) {
         setError(data?.error ?? 'Could not start solo match');
