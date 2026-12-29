@@ -1,8 +1,28 @@
 import { type Request, type Response, Router } from 'express';
+import { createBotMatchSession } from '../botRunner';
 import { db } from '../db';
 import type { DbSession } from '../types';
 
 export const playRouter = Router();
+
+/**
+ * Public, unauthenticated: creates a live quiz session pre-populated with 3 AI
+ * bot opponents (Ada, Turing, Nova) so anyone can test Confident?, Pointless,
+ * and the full show immediately without an admin account or PIN.
+ */
+playRouter.post('/bot-match', async (req: Request, res: Response) => {
+  try {
+    const rawQuizId = (req.body as { quizId?: unknown } | undefined)?.quizId;
+    const quizId =
+      typeof rawQuizId === 'number' && Number.isInteger(rawQuizId) ? rawQuizId : undefined;
+    const match = await createBotMatchSession(quizId);
+    res.status(201).json(match);
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err instanceof Error ? err.message : 'Failed to start bot match' });
+  }
+});
 
 /**
  * Public, unauthenticated: lets the join screen populate a language selector

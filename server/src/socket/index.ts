@@ -1,5 +1,6 @@
 import type { Server as HttpServer } from 'node:http';
 import { type Socket, Server as SocketServer } from 'socket.io';
+import { generateBotAnswer } from '../botRunner';
 import { parseIntegerInRange, scoreClosestToGuess } from '../closestTo';
 import {
   type ConfidentPlayerOutcome,
@@ -640,6 +641,7 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
           playerCount: players.length,
           avatar,
           presentationMode: state.presentationMode,
+          isBotMatch: state.isBotMatch,
           quizIntro: quiz ? buildQuizIntro(quiz, state.questions) : undefined,
         });
 
@@ -652,9 +654,44 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
 
         if (session.status === 'active') {
           await emitReconnectGameState(socket, io, state, session, playerId);
+        } else if (state.isBotMatch && state.status === 'waiting') {
+          // Solo-vs-bots match: auto-launch as soon as the human player enters!
+          state.status = 'active';
+          await db.run(
+            "UPDATE sessions SET status = 'active', started_at = datetime('now') WHERE id = ?",
+            session.id,
+          );
+          io.to(`session:${session.id}`).emit('game:started', {
+            jokersEnabled: state.gameSettings.jokersEnabled,
+          });
+          setTimeout(() => {
+            io.to(`session:${session.id}`).emit('game:countdown', { seconds: 3 });
+            setTimeout(() => {
+              sendQuestion(io, state, 0);
+            }, 3400);
+          }, 800);
         }
       },
     );
+
+    // ─── Player: skip results/slide wait in a solo-vs-bots match ──────────────
+    socket.on('player:bot-next', (data: { sessionId: number; playerId: number }) => {
+      const state = getStateBySessionId(data.sessionId);
+      if (!state || !state.isBotMatch || state.status !== 'active') return;
+      if (state.socketPlayers.get(socket.id) !== data.playerId) return;
+      if (state.questionPhase !== 'results' && state.questionPhase !== 'slide') return;
+
+      if (state.resultsTimer) {
+        clearTimeout(state.resultsTimer);
+        state.resultsTimer = null;
+      }
+      const nextIndex = state.currentQuestionIndex + 1;
+      if (nextIndex >= state.questions.length) {
+        endGame(io, state);
+      } else {
+        sendQuestion(io, state, nextIndex);
+      }
+    });
 
     // ─── Player: answer ───────────────────────────────────────────────────────
     socket.on(
@@ -678,251 +715,16 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
         // Choices aren't shown yet during the reading phase.
         if (isReadingPhase(state)) return;
 
-        const currentQ = state.questions[state.currentQuestionIndex];
-        if (!currentQ || currentQ.id !== questionId) return;
-
-        // Prevent duplicate answer
-        const answered = getOrCreateAnsweredSet(state, questionId);
-        if (answered.has(playerId)) return;
-        answered.add(playerId);
-
-        // Determine correctness and score based on question type
-        let isCorrect = false;
-        let score = 0;
-        let newStreak = 0;
-
-        let storedTextOverride: string | undefined;
-
-        if (currentQ.question_type === 'poll') {
-          // Opinion vote: no right answer, no points, and the streak carries over untouched.
-          newStreak = state.playerStreaks.get(playerId) ?? 0;
-          if (chosenIndex == null || chosenIndex < 0) {
-            answered.delete(playerId);
-            return;
-          }
-        } else if (currentQ.question_type === 'confident_range') {
-          // Confident? scores comparatively across ALL submitted ranges once the
-          // round ends (inside showResults). Here we validate the submission,
-          // enforce one-use-per-game Confidence Boosts, and store the payload.
-          const parsed = parseConfidentSubmission(chosenText);
-          if (!parsed) {
-            answered.delete(playerId);
-            return;
-          }
-          const boosts = state.playerConfidentBoosts.get(playerId) ?? {
-            copy: false,
-            swap: false,
-            double: false,
-          };
-          if (parsed.boost) {
-            if (parsed.boost.kind === 'double') {
-              if (boosts.double) parsed.boost = undefined;
-              else boosts.double = true;
-            } else if (parsed.boost.kind === 'copy') {
-              if (boosts.copy || parsed.boost.targetPlayerId === playerId) {
-                answered.delete(playerId);
-                return;
-              }
-              boosts.copy = true;
-            } else if (parsed.boost.kind === 'swap') {
-              if (
-                boosts.swap ||
-                parsed.boost.targetA === playerId ||
-                parsed.boost.targetB === playerId
-              ) {
-                parsed.boost = undefined;
-              } else {
-                boosts.swap = true;
-              }
-            }
-            state.playerConfidentBoosts.set(playerId, boosts);
-          }
-          storedTextOverride = JSON.stringify(parsed);
-          newStreak = state.playerStreaks.get(playerId) ?? 0;
-        } else if (currentQ.question_type === 'pointless') {
-          const entries = parsePointlessAnswers(currentQ.pointless_answers);
-          const scored = scorePointlessAnswer(chosenText, entries, currentQ.base_score);
-          isCorrect = scored.isCorrect;
-          score = scored.points;
-          const streak = applyStreakBonus(state, playerId, isCorrect);
-          newStreak = streak.newStreak;
-          if (isCorrect) {
-            const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
-            state.correctAnswerCount.set(questionId, correctCount + 1);
-            score += streak.bonus;
-          }
-          storedTextOverride = (chosenText ?? '').trim();
-        } else if (currentQ.question_type === 'closest_to') {
-          const min = currentQ.range_min ?? 0;
-          const max = currentQ.range_max ?? 100;
-          const correct = Number.parseInt(currentQ.correct_answer ?? '', 10);
-          const guess = parseIntegerInRange(chosenText, min, max);
-          if (guess === null || Number.isNaN(correct)) return;
-
-          const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
-          const scored = scoreClosestToGuess(
-            guess,
-            correct,
-            min,
-            max,
-            currentQ.base_score,
-            correctCount,
-            Math.max(state.playerSockets.size, 1),
-            config.speedBonusMax,
-            config.speedBonusMin,
-          );
-          isCorrect = scored.isCorrect;
-          score = scored.score;
-          const streak = applyStreakBonus(state, playerId, isCorrect);
-          newStreak = streak.newStreak;
-
-          if (isCorrect) {
-            state.correctAnswerCount.set(questionId, correctCount + 1);
-            score += streak.bonus;
-          }
-        } else if (currentQ.question_type === 'geo') {
-          const correct = parseLatLng(currentQ.geo);
-          const guess = parseLatLng(chosenText);
-          if (correct === null || guess === null) return;
-
-          const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
-          const scored = scoreGeo(
-            guess,
-            correct,
-            currentQ.base_score,
-            correctCount,
-            Math.max(state.playerSockets.size, 1),
-            config.speedBonusMax,
-            config.speedBonusMin,
-          );
-          isCorrect = scored.isCorrect;
-          score = scored.score;
-          const streak = applyStreakBonus(state, playerId, isCorrect);
-          newStreak = streak.newStreak;
-
-          if (isCorrect) {
-            state.correctAnswerCount.set(questionId, correctCount + 1);
-            score += streak.bonus;
-          }
-        } else if (
-          currentQ.question_type === 'fill_blank' ||
-          currentQ.question_type === 'ordering' ||
-          currentQ.question_type === 'matching'
-        ) {
-          // Partial-credit types: award a fraction of the base score, and the
-          // speed/streak bonus only on a fully-correct answer.
-          let fraction = 0;
-          if (currentQ.question_type === 'fill_blank') {
-            const blanks = parseStringArray(currentQ.blanks).length
-              ? (JSON.parse(currentQ.blanks ?? '[]') as string[][])
-              : [];
-            const submitted = parseStringArray(chosenText);
-            const { matched, total } = matchFillBlank(submitted, blanks);
-            fraction = total > 0 ? matched / total : 0;
-          } else if (currentQ.question_type === 'ordering') {
-            const n = (JSON.parse(currentQ.options) as string[]).length;
-            const perm = seededPerm(n, currentQ.id);
-            const { matched, total } = scoreOrdering((chosenIndices ?? []) as number[], perm);
-            fraction = total > 0 ? matched / total : 0;
-          } else {
-            // matching: `matches` doubles as both the right-item pool and the
-            // answer key — matches[i] is the correct right-hand text for
-            // options[i], and there's no separate distractor-rights concept.
-            const matches = parseStringArray(currentQ.matches);
-            const perm = seededPerm(matches.length, currentQ.id);
-            const { matched, total } = scoreMatching(chosenIndices ?? [], perm, matches, matches);
-            fraction = total > 0 ? matched / total : 0;
-          }
-
-          isCorrect = fraction >= 1;
-          score = Math.round(currentQ.base_score * fraction);
-          const streak = applyStreakBonus(state, playerId, isCorrect);
-          newStreak = streak.newStreak;
-
-          if (isCorrect) {
-            const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
-            score += computeSpeedBonus(
-              correctCount,
-              Math.max(state.playerSockets.size, 1),
-              config.speedBonusMax,
-              config.speedBonusMin,
-            );
-            state.correctAnswerCount.set(questionId, correctCount + 1);
-            score += streak.bonus;
-          }
-        } else {
-          if (currentQ.question_type === 'open_text') {
-            const submitted = (chosenText ?? '').toLowerCase().trim();
-            const expected = (currentQ.correct_answer ?? '').toLowerCase().trim();
-            isCorrect = submitted.length > 0 && submitted === expected;
-          } else if (currentQ.question_type === 'multi_select') {
-            // Players click display slots; translate back to original indices.
-            const correctIndices = JSON.parse(currentQ.correct_indices ?? '[]') as number[];
-            const chosen = (chosenIndices ?? []).map((slot) =>
-              slotToOriginal(currentQ, state.answerSeed, slot as number),
-            );
-            isCorrect =
-              chosen.length === correctIndices.length &&
-              correctIndices.every((i) => chosen.includes(i)) &&
-              chosen.every((i) => correctIndices.includes(i));
-          } else {
-            const originalChosen =
-              chosenIndex != null
-                ? slotToOriginal(currentQ, state.answerSeed, chosenIndex)
-                : chosenIndex;
-            isCorrect = originalChosen === currentQ.correct_index;
-          }
-
-          const streak = applyStreakBonus(state, playerId, isCorrect);
-          newStreak = streak.newStreak;
-
-          if (isCorrect) {
-            score += currentQ.base_score;
-            const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
-            score += computeSpeedBonus(
-              correctCount,
-              Math.max(state.playerSockets.size, 1),
-              config.speedBonusMax,
-              config.speedBonusMin,
-            );
-            state.correctAnswerCount.set(questionId, correctCount + 1);
-            score += streak.bonus;
-          }
-        }
-
-        const sentinelIndex: Partial<Record<string, number>> = {
-          open_text: -1,
-          multi_select: -3,
-          closest_to: -4,
-          fill_blank: -5,
-          ordering: -6,
-          geo: -7,
-          matching: -8,
-          confident_range: -9,
-          pointless: -10,
-        };
-        const storedIndex = sentinelIndex[currentQ.question_type] ?? chosenIndex;
-        const storedChosenIndices =
-          currentQ.question_type === 'multi_select' ||
-          currentQ.question_type === 'ordering' ||
-          currentQ.question_type === 'matching'
-            ? JSON.stringify(chosenIndices ?? [])
-            : null;
-
-        await recordAnswer({
+        await processPlayerAnswer({
           io,
           socket,
           state,
-          answered,
           sessionId,
           questionId,
           playerId,
-          storedIndex,
-          isCorrect,
-          score,
-          streak: newStreak,
-          chosenText: storedTextOverride ?? chosenText ?? null,
-          chosenIndices: storedChosenIndices,
+          chosenIndex,
+          chosenIndices,
+          chosenText,
         });
       },
     );
@@ -971,6 +773,10 @@ export function setupSockets(httpServer: HttpServer): SocketServer {
         wasPassJoker: true,
         alwaysUpdateTotal: true,
       });
+
+      if (state.isBotMatch && !state.botPlayerIds.has(playerId)) {
+        accelerateRemainingBots(io, state, currentQ);
+      }
     });
 
     // ─── Player: joker - 50/50 ───────────────────────────────────────────────
@@ -1078,6 +884,335 @@ function applyStreakBonus(
   return { newStreak, bonus };
 }
 
+function clearBotTimers(state: ActiveSession): void {
+  for (const t of state.botTimers) clearTimeout(t);
+  state.botTimers = [];
+}
+
+function scheduleBotAnswers(io: SocketServer, state: ActiveSession, q: DbQuestion): void {
+  clearBotTimers(state);
+  if (!state.isBotMatch || state.botPlayerIds.size === 0) return;
+
+  for (const botId of state.botPlayerIds) {
+    const delayMs = 1800 + Math.floor(Math.random() * 4200);
+    const timer = setTimeout(() => {
+      if (state.status !== 'active' || state.questionPhase !== 'question') return;
+      const currentQ = state.questions[state.currentQuestionIndex];
+      if (!currentQ || currentQ.id !== q.id) return;
+      const answered = getOrCreateAnsweredSet(state, q.id);
+      if (answered.has(botId)) return;
+      const botName = state.playerNames.get(botId) ?? 'Bot';
+      const generated = generateBotAnswer(q, botId, botName, state);
+      void processPlayerAnswer({
+        io,
+        socket: null,
+        state,
+        sessionId: state.sessionId,
+        questionId: q.id,
+        playerId: botId,
+        chosenIndex: generated.chosenIndex,
+        chosenIndices: generated.chosenIndices,
+        chosenText: generated.chosenText,
+      });
+    }, delayMs);
+    state.botTimers.push(timer);
+  }
+}
+
+/** Once the human answers in a bot match, finish remaining bots quickly (~0.5–1.1s). */
+function accelerateRemainingBots(io: SocketServer, state: ActiveSession, q: DbQuestion): void {
+  clearBotTimers(state);
+  const answered = getOrCreateAnsweredSet(state, q.id);
+  let idx = 0;
+  for (const botId of state.botPlayerIds) {
+    if (answered.has(botId)) continue;
+    const delayMs = 450 + idx * 300;
+    idx++;
+    const timer = setTimeout(() => {
+      if (state.status !== 'active' || state.questionPhase !== 'question') return;
+      const currentQ = state.questions[state.currentQuestionIndex];
+      if (!currentQ || currentQ.id !== q.id) return;
+      if (getOrCreateAnsweredSet(state, q.id).has(botId)) return;
+      const botName = state.playerNames.get(botId) ?? 'Bot';
+      const generated = generateBotAnswer(q, botId, botName, state);
+      void processPlayerAnswer({
+        io,
+        socket: null,
+        state,
+        sessionId: state.sessionId,
+        questionId: q.id,
+        playerId: botId,
+        chosenIndex: generated.chosenIndex,
+        chosenIndices: generated.chosenIndices,
+        chosenText: generated.chosenText,
+      });
+    }, delayMs);
+    state.botTimers.push(timer);
+  }
+}
+
+async function processPlayerAnswer(opts: {
+  io: SocketServer;
+  socket: Socket | null;
+  state: ActiveSession;
+  sessionId: number;
+  questionId: number;
+  playerId: number;
+  chosenIndex: number;
+  chosenIndices?: Array<number | null>;
+  chosenText?: string;
+}): Promise<void> {
+  const {
+    io,
+    socket,
+    state,
+    sessionId,
+    questionId,
+    playerId,
+    chosenIndex,
+    chosenIndices,
+    chosenText,
+  } = opts;
+
+  const currentQ = state.questions[state.currentQuestionIndex];
+  if (!currentQ || currentQ.id !== questionId) return;
+
+  const answered = getOrCreateAnsweredSet(state, questionId);
+  if (answered.has(playerId)) return;
+  answered.add(playerId);
+
+  let isCorrect = false;
+  let score = 0;
+  let newStreak = 0;
+  let storedTextOverride: string | undefined;
+
+  if (currentQ.question_type === 'poll') {
+    newStreak = state.playerStreaks.get(playerId) ?? 0;
+    if (chosenIndex == null || chosenIndex < 0) {
+      answered.delete(playerId);
+      return;
+    }
+  } else if (currentQ.question_type === 'confident_range') {
+    const parsed = parseConfidentSubmission(chosenText);
+    if (!parsed) {
+      answered.delete(playerId);
+      return;
+    }
+    const boosts = state.playerConfidentBoosts.get(playerId) ?? {
+      copy: false,
+      swap: false,
+      double: false,
+    };
+    if (parsed.boost) {
+      if (parsed.boost.kind === 'double') {
+        if (boosts.double) parsed.boost = undefined;
+        else boosts.double = true;
+      } else if (parsed.boost.kind === 'copy') {
+        if (boosts.copy || parsed.boost.targetPlayerId === playerId) {
+          answered.delete(playerId);
+          return;
+        }
+        boosts.copy = true;
+      } else if (parsed.boost.kind === 'swap') {
+        if (boosts.swap || parsed.boost.targetA === playerId || parsed.boost.targetB === playerId) {
+          parsed.boost = undefined;
+        } else {
+          boosts.swap = true;
+        }
+      }
+      state.playerConfidentBoosts.set(playerId, boosts);
+    }
+    storedTextOverride = JSON.stringify(parsed);
+    newStreak = state.playerStreaks.get(playerId) ?? 0;
+  } else if (currentQ.question_type === 'pointless') {
+    const entries = parsePointlessAnswers(currentQ.pointless_answers);
+    const scored = scorePointlessAnswer(chosenText, entries, currentQ.base_score);
+    isCorrect = scored.isCorrect;
+    score = scored.points;
+    const streak = applyStreakBonus(state, playerId, isCorrect);
+    newStreak = streak.newStreak;
+    if (isCorrect) {
+      const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
+      state.correctAnswerCount.set(questionId, correctCount + 1);
+      score += streak.bonus;
+    }
+    storedTextOverride = (chosenText ?? '').trim();
+  } else if (currentQ.question_type === 'closest_to') {
+    const min = currentQ.range_min ?? 0;
+    const max = currentQ.range_max ?? 100;
+    const correct = Number.parseInt(currentQ.correct_answer ?? '', 10);
+    const guess = parseIntegerInRange(chosenText, min, max);
+    if (guess === null || Number.isNaN(correct)) {
+      answered.delete(playerId);
+      return;
+    }
+
+    const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
+    const scored = scoreClosestToGuess(
+      guess,
+      correct,
+      min,
+      max,
+      currentQ.base_score,
+      correctCount,
+      Math.max(state.playerSockets.size, 1),
+      config.speedBonusMax,
+      config.speedBonusMin,
+    );
+    isCorrect = scored.isCorrect;
+    score = scored.score;
+    const streak = applyStreakBonus(state, playerId, isCorrect);
+    newStreak = streak.newStreak;
+
+    if (isCorrect) {
+      state.correctAnswerCount.set(questionId, correctCount + 1);
+      score += streak.bonus;
+    }
+  } else if (currentQ.question_type === 'geo') {
+    const correct = parseLatLng(currentQ.geo);
+    const guess = parseLatLng(chosenText);
+    if (correct === null || guess === null) {
+      answered.delete(playerId);
+      return;
+    }
+
+    const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
+    const scored = scoreGeo(
+      guess,
+      correct,
+      currentQ.base_score,
+      correctCount,
+      Math.max(state.playerSockets.size, 1),
+      config.speedBonusMax,
+      config.speedBonusMin,
+    );
+    isCorrect = scored.isCorrect;
+    score = scored.score;
+    const streak = applyStreakBonus(state, playerId, isCorrect);
+    newStreak = streak.newStreak;
+
+    if (isCorrect) {
+      state.correctAnswerCount.set(questionId, correctCount + 1);
+      score += streak.bonus;
+    }
+  } else if (
+    currentQ.question_type === 'fill_blank' ||
+    currentQ.question_type === 'ordering' ||
+    currentQ.question_type === 'matching'
+  ) {
+    let fraction = 0;
+    if (currentQ.question_type === 'fill_blank') {
+      const blanks = parseStringArray(currentQ.blanks).length
+        ? (JSON.parse(currentQ.blanks ?? '[]') as string[][])
+        : [];
+      const submitted = parseStringArray(chosenText);
+      const { matched, total } = matchFillBlank(submitted, blanks);
+      fraction = total > 0 ? matched / total : 0;
+    } else if (currentQ.question_type === 'ordering') {
+      const n = (JSON.parse(currentQ.options) as string[]).length;
+      const perm = seededPerm(n, currentQ.id);
+      const { matched, total } = scoreOrdering((chosenIndices ?? []) as number[], perm);
+      fraction = total > 0 ? matched / total : 0;
+    } else {
+      const matches = parseStringArray(currentQ.matches);
+      const perm = seededPerm(matches.length, currentQ.id);
+      const { matched, total } = scoreMatching(chosenIndices ?? [], perm, matches, matches);
+      fraction = total > 0 ? matched / total : 0;
+    }
+
+    isCorrect = fraction >= 1;
+    score = Math.round(currentQ.base_score * fraction);
+    const streak = applyStreakBonus(state, playerId, isCorrect);
+    newStreak = streak.newStreak;
+
+    if (isCorrect) {
+      const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
+      score += computeSpeedBonus(
+        correctCount,
+        Math.max(state.playerSockets.size, 1),
+        config.speedBonusMax,
+        config.speedBonusMin,
+      );
+      state.correctAnswerCount.set(questionId, correctCount + 1);
+      score += streak.bonus;
+    }
+  } else {
+    if (currentQ.question_type === 'open_text') {
+      const submitted = (chosenText ?? '').toLowerCase().trim();
+      const expected = (currentQ.correct_answer ?? '').toLowerCase().trim();
+      isCorrect = submitted.length > 0 && submitted === expected;
+    } else if (currentQ.question_type === 'multi_select') {
+      const correctIndices = JSON.parse(currentQ.correct_indices ?? '[]') as number[];
+      const chosen = (chosenIndices ?? []).map((slot) =>
+        slotToOriginal(currentQ, state.answerSeed, slot as number),
+      );
+      isCorrect =
+        chosen.length === correctIndices.length &&
+        correctIndices.every((i) => chosen.includes(i)) &&
+        chosen.every((i) => correctIndices.includes(i));
+    } else {
+      const originalChosen =
+        chosenIndex != null ? slotToOriginal(currentQ, state.answerSeed, chosenIndex) : chosenIndex;
+      isCorrect = originalChosen === currentQ.correct_index;
+    }
+
+    const streak = applyStreakBonus(state, playerId, isCorrect);
+    newStreak = streak.newStreak;
+
+    if (isCorrect) {
+      score += currentQ.base_score;
+      const correctCount = state.correctAnswerCount.get(questionId) ?? 0;
+      score += computeSpeedBonus(
+        correctCount,
+        Math.max(state.playerSockets.size, 1),
+        config.speedBonusMax,
+        config.speedBonusMin,
+      );
+      state.correctAnswerCount.set(questionId, correctCount + 1);
+      score += streak.bonus;
+    }
+  }
+
+  const sentinelIndex: Partial<Record<string, number>> = {
+    open_text: -1,
+    multi_select: -3,
+    closest_to: -4,
+    fill_blank: -5,
+    ordering: -6,
+    geo: -7,
+    matching: -8,
+    confident_range: -9,
+    pointless: -10,
+  };
+  const storedIndex = sentinelIndex[currentQ.question_type] ?? chosenIndex;
+  const storedChosenIndices =
+    currentQ.question_type === 'multi_select' ||
+    currentQ.question_type === 'ordering' ||
+    currentQ.question_type === 'matching'
+      ? JSON.stringify(chosenIndices ?? [])
+      : null;
+
+  await recordAnswer({
+    io,
+    socket,
+    state,
+    answered,
+    sessionId,
+    questionId,
+    playerId,
+    storedIndex,
+    isCorrect,
+    score,
+    streak: newStreak,
+    chosenText: storedTextOverride ?? chosenText ?? null,
+    chosenIndices: storedChosenIndices,
+  });
+
+  if (state.isBotMatch && !state.botPlayerIds.has(playerId)) {
+    accelerateRemainingBots(io, state, currentQ);
+  }
+}
+
 /**
  * Shared tail of `player:answer` and `player:joker-pass`: persist the answer
  * row, credit the player's total score, emit the received/count events, and
@@ -1088,7 +1223,7 @@ function applyStreakBonus(
  */
 async function recordAnswer(opts: {
   io: SocketServer;
-  socket: Socket;
+  socket: Socket | null;
   state: ActiveSession;
   answered: Set<number>;
   sessionId: number;
@@ -1123,7 +1258,7 @@ async function recordAnswer(opts: {
     await db.run('UPDATE players SET total_score = total_score + ? WHERE id = ?', score, playerId);
   }
 
-  socket.emit(
+  socket?.emit(
     'player:answer-received',
     opts.wasPassJoker
       ? { isCorrect: opts.isCorrect, score, streak: opts.streak, wasPassJoker: true }
@@ -1398,11 +1533,12 @@ async function emitReconnectGameState(
 }
 
 function sendQuestion(io: SocketServer, state: ActiveSession, index: number): void {
-  // Cancel any pending results auto-advance timer
+  // Cancel any pending results auto-advance timer or previous bot timers
   if (state.resultsTimer) {
     clearTimeout(state.resultsTimer);
     state.resultsTimer = null;
   }
+  clearBotTimers(state);
 
   // Reset per-question per-player 50/50 state
   state.playerFiftyFiftyIndices = new Map();
@@ -1418,6 +1554,9 @@ function sendQuestion(io: SocketServer, state: ActiveSession, index: number): vo
   }
 
   const payload = buildQuestionPayload(q, index, state.questions, state.answerSeed);
+  if (state.isBotMatch) {
+    payload.readSec = 0;
+  }
   if (q.question_type === 'confident_range') {
     payload.roster = [...state.playerNames.entries()].map(([id, username]) => ({
       playerId: id,
@@ -1437,6 +1576,7 @@ function sendQuestion(io: SocketServer, state: ActiveSession, index: number): vo
   io.to(`screen:${state.sessionId}`).emit('game:question', payload);
   if (state.presentationMode) emitAnswerKey(io, state, q);
   for (const playerId of state.playerSockets.keys()) {
+    if (state.botPlayerIds.has(playerId)) continue;
     const locale = state.playerLocales.get(playerId) ?? 'base';
     const basePayload =
       locale === 'base'
@@ -1447,6 +1587,9 @@ function sendQuestion(io: SocketServer, state: ActiveSession, index: number): vo
             state.questions,
             state.answerSeed,
           );
+    if (state.isBotMatch && basePayload !== payload) {
+      basePayload.readSec = 0;
+    }
     const playerPayload =
       q.question_type === 'confident_range'
         ? {
@@ -1471,6 +1614,11 @@ function sendQuestion(io: SocketServer, state: ActiveSession, index: number): vo
     },
     (payloadReadSec(payload) + q.time_sec) * 1000,
   );
+
+  // Schedule virtual bot opponents to submit answers during the question
+  if (state.isBotMatch) {
+    scheduleBotAnswers(io, state, q);
+  }
 }
 
 /** Reading-phase length baked into a question payload (0 when absent). */
@@ -1507,6 +1655,7 @@ function buildSlidePayload(
   index: number,
   total: number,
   leaderboard: Awaited<ReturnType<typeof buildSlideLeaderboard>>,
+  isBotMatch = false,
 ) {
   return {
     slideId: q.id,
@@ -1516,12 +1665,14 @@ function buildSlidePayload(
     imageUrl: normalizeImageUrl(q.image_url),
     leaderboard,
     isLast: index >= total - 1,
+    ...(isBotMatch ? { isBotMatch: true } : {}),
   };
 }
 
 /**
  * Show a non-question slide. It has no timer and takes no answers: it stays up
- * until the host advances, even in games that auto-advance between questions.
+ * until the host advances, even in games that auto-advance between questions
+ * (except in solo-vs-bot matches where slides auto-advance after a short beat).
  */
 async function sendSlide(
   io: SocketServer,
@@ -1533,6 +1684,7 @@ async function sendSlide(
     clearTimeout(state.questionTimer);
     state.questionTimer = null;
   }
+  clearBotTimers(state);
   state.questionPhase = 'slide';
   state.questionStartedAt = null;
 
@@ -1541,18 +1693,33 @@ async function sendSlide(
   if (state.currentQuestionIndex !== index || state.status !== 'active') return;
 
   const total = state.questions.length;
-  const payload = buildSlidePayload(q, index, total, leaderboard);
+  const payload = buildSlidePayload(q, index, total, leaderboard, state.isBotMatch);
   if (state.adminSocketId) io.to(state.adminSocketId).emit('game:slide', payload);
   io.to(`screen:${state.sessionId}`).emit('game:slide', payload);
   for (const playerId of state.playerSockets.keys()) {
+    if (state.botPlayerIds.has(playerId)) continue;
     const locale = state.playerLocales.get(playerId) ?? 'base';
     const localized = localizeDbQuestion(q, index, locale, state.translations);
     io.to(`player:${playerId}`).emit(
       'game:slide',
-      buildSlidePayload(localized, index, total, leaderboard),
+      buildSlidePayload(localized, index, total, leaderboard, state.isBotMatch),
     );
   }
   emitNextPreview(io, state);
+
+  if (state.isBotMatch) {
+    if (state.resultsTimer) clearTimeout(state.resultsTimer);
+    state.resultsTimer = setTimeout(() => {
+      state.resultsTimer = null;
+      if (state.status !== 'active' || state.currentQuestionIndex !== index) return;
+      const nextIndex = index + 1;
+      if (nextIndex >= state.questions.length) {
+        endGame(io, state);
+      } else {
+        sendQuestion(io, state, nextIndex);
+      }
+    }, 3500);
+  }
 }
 
 /** Re-emit the current slide to one socket. False when the current row isn't a slide. */
@@ -1569,7 +1736,7 @@ async function restoreSlide(
   const localized = localizeDbQuestion(q, index, locale, state.translations);
   socket.emit(
     'game:slide',
-    buildSlidePayload(localized, index, state.questions.length, leaderboard),
+    buildSlidePayload(localized, index, state.questions.length, leaderboard, state.isBotMatch),
   );
   return true;
 }
@@ -1579,6 +1746,7 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
   if (!q) return;
   if (state.resultsTriggered.has(questionId)) return;
   state.resultsTriggered.add(questionId);
+  clearBotTimers(state);
 
   Promise.all([
     getRankedPlayers(state.sessionId),
@@ -1762,8 +1930,13 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
           )
       : undefined;
 
-    // Presentation games are paced by the host talking over the results.
-    const autoAdvanceSec = state.presentationMode ? 0 : (config.resultsAutoAdvanceSec ?? 5);
+    // Presentation games are paced by the host talking over the results;
+    // solo bot matches give 10s to inspect results (with a Next button to skip).
+    const autoAdvanceSec = state.isBotMatch
+      ? 10
+      : state.presentationMode
+        ? 0
+        : (config.resultsAutoAdvanceSec ?? 5);
 
     const showLeaderboard =
       state.gameSettings.showLeaderboardAfterQuestion ?? config.showLeaderboardAfterQuestion;
@@ -1804,6 +1977,7 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
       showLeaderboard,
       isLastQuestion: state.currentQuestionIndex >= state.questions.length - 1,
       autoAdvanceSec,
+      ...(state.isBotMatch ? { isBotMatch: true } : {}),
     };
 
     state.questionPhase = 'results';
@@ -1819,6 +1993,7 @@ function showResults(io: SocketServer, state: ActiveSession, questionId: number)
     }
     io.to(`screen:${state.sessionId}`).emit('game:question-results', resultsPayload);
     for (const playerId of state.playerSockets.keys()) {
+      if (state.botPlayerIds.has(playerId)) continue;
       const locale = state.playerLocales.get(playerId) ?? 'base';
       const overlay = localizeResultsOverlay(state, resultsPayload, locale);
       const playerPayload =

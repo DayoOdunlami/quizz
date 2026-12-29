@@ -224,6 +224,7 @@ export interface SlidePayload {
   /** standings_slide only: the live leaderboard. */
   leaderboard?: LeaderboardEntry[];
   isLast: boolean;
+  isBotMatch?: boolean;
 }
 
 export interface QuestionResults {
@@ -256,6 +257,7 @@ export interface QuestionResults {
   showLeaderboard?: boolean;
   isLastQuestion: boolean;
   autoAdvanceSec: number;
+  isBotMatch?: boolean;
 }
 
 /** Host-only answer for the live question (presentation mode). */

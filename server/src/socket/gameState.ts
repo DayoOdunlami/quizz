@@ -48,6 +48,9 @@ export function createActiveSession(
     scoredConfidentQuestions: new Set(),
     persistedAnswerCounts: new Map(),
     resultsTriggered: new Set(),
+    isBotMatch: false,
+    botPlayerIds: new Set(),
+    botTimers: [],
     // Per-game seed so answer options shuffle differently each game, but stay
     // stable within the game. Derived from the session id (not Math.random())
     // so a cold rebuild after a server restart recomputes the SAME permutation —
@@ -110,6 +113,12 @@ export interface ActiveSession {
   persistedAnswerCounts: Map<number, number>;
   // Question IDs for which showResults has already been triggered
   resultsTriggered: Set<number>;
+  // True for solo-vs-bots matches (auto-starts on human join & auto-advances)
+  isBotMatch: boolean;
+  // Virtual bot player IDs inside this session
+  botPlayerIds: Set<number>;
+  // Scheduled bot answer timers for the current question (cleared on phase change)
+  botTimers: Array<ReturnType<typeof setTimeout>>;
   // Random seed mixed into the per-question answer-option shuffle (see shuffle.ts)
   answerSeed: number;
 }

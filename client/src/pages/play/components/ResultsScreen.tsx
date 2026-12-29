@@ -1,9 +1,10 @@
-import { Check, Heart, MapPin, Target, Trophy, X } from 'lucide-react';
+import { ArrowRight, Check, Heart, MapPin, Target, Trophy, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AppAlert } from '@/components/AppAlert';
 import { ClosestGuessesList, LeaderboardList } from '@/components/game/LeaderboardList';
 import { QuestionDistribution } from '@/components/game/QuestionDistribution';
 import { Page } from '@/components/layout';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { sound } from '@/lib/sound';
 import { cn } from '@/lib/utils';
@@ -14,25 +15,41 @@ interface Props {
   playerId: number;
   autoAdvanceLeft: number;
   onReveal?: () => void;
+  onBotNext?: () => void;
 }
 
 function AdvanceHint({
   autoAdvanceSec,
   autoAdvanceLeft,
+  isLastQuestion,
+  onBotNext,
 }: {
   autoAdvanceSec: number;
   autoAdvanceLeft: number;
+  isLastQuestion?: boolean;
+  onBotNext?: () => void;
 }) {
   return (
-    <p className="mt-4 text-center text-sm text-muted-foreground">
-      {autoAdvanceSec > 0 ? (
-        <>
-          Next question in <strong className="text-brand">{autoAdvanceLeft}s</strong>…
-        </>
-      ) : (
-        'Waiting for admin to continue…'
+    <div className="mt-4 flex flex-col items-center gap-2">
+      {onBotNext && (
+        <Button type="button" variant="default" size="sm" onClick={onBotNext}>
+          <span className="inline-flex items-center gap-1.5">
+            {isLastQuestion ? 'See Final Podium' : 'Next Question'}{' '}
+            <ArrowRight className="size-4" />
+          </span>
+        </Button>
       )}
-    </p>
+      <p className="text-center text-sm text-muted-foreground">
+        {autoAdvanceSec > 0 ? (
+          <>
+            {isLastQuestion ? 'Final podium' : 'Next question'} in{' '}
+            <strong className="text-brand">{autoAdvanceLeft}s</strong>…
+          </>
+        ) : (
+          'Waiting for admin to continue…'
+        )}
+      </p>
+    </div>
   );
 }
 
@@ -124,7 +141,7 @@ function YourAnswer({ entry, results }: { entry: LeaderboardEntry; results: Ques
   );
 }
 
-export function ResultsScreen({ results, playerId, autoAdvanceLeft, onReveal }: Props) {
+export function ResultsScreen({ results, playerId, autoAdvanceLeft, onReveal, onBotNext }: Props) {
   const myEntry = results.leaderboard.find((e) => e.playerId === playerId);
   const isClosestTo = results.questionType === 'closest_to';
   const isConfidentRange = results.questionType === 'confident_range';
@@ -303,13 +320,20 @@ export function ResultsScreen({ results, playerId, autoAdvanceLeft, onReveal }: 
             <AdvanceHint
               autoAdvanceSec={results.autoAdvanceSec}
               autoAdvanceLeft={autoAdvanceLeft}
+              isLastQuestion={results.isLastQuestion}
+              onBotNext={onBotNext}
             />
           </CardContent>
         </Card>
       )}
 
       {results.showLeaderboard === false && (
-        <AdvanceHint autoAdvanceSec={results.autoAdvanceSec} autoAdvanceLeft={autoAdvanceLeft} />
+        <AdvanceHint
+          autoAdvanceSec={results.autoAdvanceSec}
+          autoAdvanceLeft={autoAdvanceLeft}
+          isLastQuestion={results.isLastQuestion}
+          onBotNext={onBotNext}
+        />
       )}
     </Page>
   );

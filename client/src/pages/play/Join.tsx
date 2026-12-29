@@ -1,5 +1,5 @@
-import { ArrowRight, Zap } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { ArrowRight, Bot, Zap } from 'lucide-react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AppAlert } from '@/components/AppAlert';
 import {
@@ -50,7 +50,9 @@ export default function Join() {
   const [baseLocale, setBaseLocale] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [joining, setJoining] = useState(false);
+  const [startingBots, setStartingBots] = useState(false);
   const [step, setStep] = useState<'form' | 'avatar'>('form');
+  const pendingPinRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -64,6 +66,7 @@ export default function Join() {
     if (!stored.playerId || !stored.username || !stored.pin || !stored.sessionId) return;
 
     setJoining(true);
+    pendingPinRef.current = stored.pin;
 
     // socket.io buffers emits until connected — no 'connect' listener needed.
     socket.connect();
@@ -80,12 +83,14 @@ export default function Join() {
   useSocketEvent<{ playerId: number; sessionId: number; status: string; username?: string }>(
     'player:joined',
     (data) => {
+      const effectivePin = pendingPinRef.current ?? cleanPin(pin);
+      pendingPinRef.current = null;
       savePlayerSession({
         playerId: data.playerId,
         sessionId: data.sessionId,
         username: data.username,
         avatar,
-        pin: cleanPin(pin),
+        pin: effectivePin,
         locale,
       });
       if (avatar) saveAvatar(avatar);
@@ -94,14 +99,54 @@ export default function Join() {
   );
 
   useSocketEvent<{ message: string }>('player:error', (data) => {
+    pendingPinRef.current = null;
     setError(data.message);
     setJoining(false);
+    setStartingBots(false);
     setStep('form');
     // Only clear session on hard failures — keep storage for retry on reload/reconnect
     if (data.message === 'Invalid PIN' || data.message === 'Game has ended') {
       clearPlayerSession();
     }
   });
+
+  async function handleStartBotMatch() {
+    if (joining || startingBots) return;
+    setError('');
+    setStartingBots(true);
+    try {
+      const { ok, data } = await apiFetch<{
+        sessionId: number;
+        pin: string;
+        quizTitle: string;
+        error?: string;
+      }>('/api/play/bot-match', { method: 'POST', body: JSON.stringify({}) });
+
+      if (!ok || !data?.pin) {
+        setError(data?.error ?? 'Could not start solo match');
+        setStartingBots(false);
+        return;
+      }
+
+      clearPlayerSession();
+      const playerName = (username.trim() || defaultJoinName(user) || 'Player 1').slice(0, 24);
+      pendingPinRef.current = data.pin;
+      setPin(data.pin);
+      setJoining(true);
+
+      socket.connect();
+      socket.emit('player:join', {
+        pin: data.pin,
+        username: playerName,
+        avatar,
+        authToken: token ?? undefined,
+        locale: 'base',
+      });
+    } catch {
+      setError('Could not connect to start solo match');
+      setStartingBots(false);
+    }
+  }
 
   function handleFormNext(e: FormEvent) {
     e.preventDefault();
@@ -137,6 +182,7 @@ export default function Join() {
     if (joining) return;
     setError('');
     setJoining(true);
+    pendingPinRef.current = cleanPin(pin);
 
     // socket.io buffers emits until connected — no 'connect' listener needed.
     socket.connect();
@@ -172,7 +218,7 @@ export default function Join() {
           )}
           <Subtitle className="mt-2">
             {step === 'form'
-              ? `Enter a PIN to join${appName ? ` ${appName}` : ''}`
+              ? `Enter a PIN to join${appName ? ` ${appName}` : ''} or play solo`
               : 'Choose your avatar'}
           </Subtitle>
         </div>
@@ -180,37 +226,62 @@ export default function Join() {
         {error && <AppAlert variant="error">{error}</AppAlert>}
 
         {step === 'form' ? (
-          <form onSubmit={handleFormNext}>
-            <Input
-              id="pin"
-              label="Game PIN"
-              type="text"
-              inputMode="numeric"
-              maxLength={8}
-              placeholder="123456"
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              className="text-center text-[1.6rem] font-bold tracking-[0.12em]"
-              autoFocus={!pinParam}
-              required
-            />
-            <Input
-              id="username"
-              label="Your Name"
-              type="text"
-              maxLength={24}
-              placeholder="e.g. Alice"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoFocus={!!pinParam}
-              required
-            />
-            <Button type="submit" variant="default" size="lg" className="mt-2 w-full">
-              <span className="inline-flex items-center gap-1.5">
-                Next: Pick Avatar <ArrowRight className="size-4" />
+          <div>
+            <form onSubmit={handleFormNext}>
+              <Input
+                id="pin"
+                label="Game PIN"
+                type="text"
+                inputMode="numeric"
+                maxLength={8}
+                placeholder="123456"
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                className="text-center text-[1.6rem] font-bold tracking-[0.12em]"
+                autoFocus={!pinParam}
+                required
+              />
+              <Input
+                id="username"
+                label="Your Name"
+                type="text"
+                maxLength={24}
+                placeholder="e.g. Dayo"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoFocus={!!pinParam}
+                required
+              />
+              <Button type="submit" variant="default" size="lg" className="mt-2 w-full">
+                <span className="inline-flex items-center gap-1.5">
+                  Next: Pick Avatar <ArrowRight className="size-4" />
+                </span>
+              </Button>
+            </form>
+
+            <div className="my-4 flex items-center gap-3 text-xs uppercase tracking-wider text-muted-foreground">
+              <div className="h-px flex-1 bg-border" />
+              <span>or test instantly</span>
+              <div className="h-px flex-1 bg-border" />
+            </div>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              className="w-full"
+              onClick={handleStartBotMatch}
+              disabled={joining || startingBots}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Bot className="size-4" />
+                {startingBots ? 'Starting match vs 3 bots…' : 'Play Solo vs 3 Bots (No PIN)'}
               </span>
             </Button>
-          </form>
+            <p className="mt-1.5 text-center text-xs text-muted-foreground">
+              Plays Ada 🧠, Turing ⚡ &amp; Nova 🦊 through Ultimate Quiz Night
+            </p>
+          </div>
         ) : (
           <div>
             <div className="mb-6 flex items-center gap-3 rounded-lg border border-border bg-muted/50 px-3.5 py-2.5">

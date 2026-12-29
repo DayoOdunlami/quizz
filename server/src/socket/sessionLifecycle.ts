@@ -27,6 +27,8 @@ function clearSessionTimers(state: ActiveSession): void {
     clearTimeout(state.resultsTimer);
     state.resultsTimer = null;
   }
+  for (const t of state.botTimers) clearTimeout(t);
+  state.botTimers = [];
 }
 
 export async function endActiveSession(state: ActiveSession): Promise<void> {

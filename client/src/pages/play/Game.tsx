@@ -426,13 +426,31 @@ export default function Game() {
           playerId={playerId}
           autoAdvanceLeft={autoAdvanceTimer.seconds}
           onReveal={commitStreakOnReveal}
+          onBotNext={
+            results.isBotMatch
+              ? () => socket.emit('player:bot-next', { sessionId: effectiveSessionId, playerId })
+              : undefined
+          }
         />
       );
 
     if (phase === 'slide' && slide)
       return (
         <PageVCenter>
-          <SlideDisplay slide={slide} playerId={playerId} />
+          <div className="flex w-full flex-col items-center gap-4">
+            <SlideDisplay slide={slide} playerId={playerId} />
+            {slide.isBotMatch && (
+              <button
+                type="button"
+                className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground transition hover:bg-muted"
+                onClick={() =>
+                  socket.emit('player:bot-next', { sessionId: effectiveSessionId, playerId })
+                }
+              >
+                Continue →
+              </button>
+            )}
+          </div>
         </PageVCenter>
       );
 
